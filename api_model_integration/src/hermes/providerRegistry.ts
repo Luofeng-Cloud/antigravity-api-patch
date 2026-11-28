@@ -1,0 +1,549 @@
+/**
+ * Single source of truth for Hermes-style provider identity, aliases, and wire-mode routing.
+ * Ported directly from Hermes Agent (`hermes_cli/auth.py`, `hermes_cli/providers.py`,
+ * `hermes_cli/config_providers.py`, `hermes_cli/runtime_provider.py`).
+ */
+
+export type ApiFormat = 'openai' | 'anthropic' | 'google';
+export type HermesApiMode = 'chat_completions' | 'anthropic_messages' | 'codex_responses' | 'gemini_native';
+export type ThinkingLevelKey = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export const THINKING_LEVEL_ORDER: readonly ThinkingLevelKey[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const DEFAULT_THINKING_LEVELS: readonly ThinkingLevelKey[] = ['low', 'medium', 'high', 'xhigh'];
+export const THINKING_LEVEL_SUFFIX: Record<ThinkingLevelKey, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+};
+export const NATIVE_THINKING_LEVEL_VALUE: Record<ThinkingLevelKey, number> = {
+  low: 1,
+  medium: 2,
+  high: 3,
+  xhigh: 100,
+  max: 100,
+};
+
+export interface HermesProviderDef {
+  id: string;
+  name: string;
+  defaultBaseUrl: string;
+  apiKeyEnvVars: readonly string[];
+  baseUrlEnvVar?: string;
+  apiMode: HermesApiMode;
+  keyRequired: boolean;
+  defaultHeaders?: Record<string, string>;
+  description?: string;
+  staticFallbackModels?: readonly string[];
+}
+
+const providerDef = (
+  id: string,
+  name: string,
+  defaultBaseUrl: string,
+  apiKeyEnvVars: readonly string[],
+  baseUrlEnvVar = '',
+  apiMode: HermesApiMode = 'chat_completions',
+  keyRequired = true,
+  defaultHeaders?: Record<string, string>,
+  description?: string,
+  staticFallbackModels?: readonly string[],
+): HermesProviderDef => ({
+  id,
+  name,
+  defaultBaseUrl,
+  apiKeyEnvVars,
+  baseUrlEnvVar,
+  apiMode,
+  keyRequired,
+  ...(defaultHeaders ? { defaultHeaders } : {}),
+  ...(description ? { description } : {}),
+  ...(staticFallbackModels?.length ? { staticFallbackModels } : {}),
+});
+
+export const HERMES_PROVIDERS: readonly HermesProviderDef[] = [
+  providerDef(
+    'nvidia',
+    'NVIDIA NIM',
+    'https://integrate.api.nvidia.com/v1',
+    ['NVIDIA_API_KEY'],
+    'NVIDIA_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    'NVIDIA NIM 托管推理目录（Nemotron / GLM / Kimi / MiniMax 等）',
+  ),
+  providerDef(
+    'ollama-cloud',
+    'Ollama Cloud',
+    'https://ollama.com/v1',
+    ['OLLAMA_API_KEY'],
+    'OLLAMA_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    'Ollama 官方云端托管模型目录',
+  ),
+  providerDef(
+    'xiaomi',
+    'Xiaomi MiMo',
+    'https://api.xiaomimimo.com/v1',
+    ['XIAOMI_API_KEY'],
+    'XIAOMI_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    'MiMo-V2.6 与 Xiaomi 自研系列模型',
+    ['mimo-v2.6-pro', 'mimo-v2.6-flash', 'mimo-v2.6-pro-ultraspeed'],
+  ),
+  providerDef(
+    'gemini',
+    'Google AI Studio / Vertex Express',
+    'https://generativelanguage.googleapis.com/v1beta',
+    ['GOOGLE_API_KEY', 'GEMINI_API_KEY'],
+    'GEMINI_BASE_URL',
+    'gemini_native',
+    true,
+    undefined,
+    'Google Gemini 原生协议（支持 AI Studio 与 Vertex AI Express AQ. 密钥）',
+    [
+      'gemini-4-argon',
+      'gemini-4-carbon',
+      'gemini-4-neon',
+      'gemini-4-hydrogen',
+      'gemini-3.8-flash',
+      'gemini-3.7-flash',
+      'gemini-3.1-pro-preview',
+      'gemini-3-pro-preview',
+      'gemini-3-flash-preview',
+      'gemini-2.5-pro',
+      'gemini-2.5-flash',
+    ],
+  ),
+  providerDef(
+    'deepseek',
+    'DeepSeek',
+    'https://api.deepseek.com/v1',
+    ['DEEPSEEK_API_KEY'],
+    'DEEPSEEK_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    'Direct DeepSeek API（V3 / V4 / R1）',
+    ['deepseek-chat', 'deepseek-reasoner'],
+  ),
+  providerDef(
+    'anthropic',
+    'Anthropic',
+    'https://api.anthropic.com',
+    ['ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN'],
+    'ANTHROPIC_BASE_URL',
+    'anthropic_messages',
+    true,
+    undefined,
+    'Anthropic Claude 官方与 Messages 协议兼容端点',
+    ['claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-4-5'],
+  ),
+  providerDef(
+    'openai-api',
+    'OpenAI API',
+    'https://api.openai.com/v1',
+    ['OPENAI_API_KEY'],
+    'OPENAI_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    'OpenAI 官方 API 与通用 /v1 中转兼容接口',
+  ),
+  providerDef(
+    'openrouter',
+    'OpenRouter',
+    'https://openrouter.ai/api/v1',
+    ['OPENROUTER_API_KEY'],
+    'OPENROUTER_BASE_URL',
+    'chat_completions',
+    true,
+    { 'HTTP-Referer': 'https://antigravity.google', 'X-Title': 'Antigravity' },
+    'OpenRouter 多模型统一聚合路由',
+  ),
+  providerDef(
+    'kimi-coding',
+    'Kimi / Moonshot',
+    'https://api.moonshot.ai/v1',
+    ['KIMI_API_KEY', 'KIMI_CODING_API_KEY'],
+    'KIMI_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    'Moonshot / Kimi 国际端点',
+  ),
+  providerDef(
+    'kimi-coding-cn',
+    'Kimi / Moonshot (China)',
+    'https://api.moonshot.cn/v1',
+    ['KIMI_CN_API_KEY'],
+    'KIMI_CN_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    'Moonshot / Kimi 国内端点',
+  ),
+  providerDef(
+    'zai',
+    'Z.AI / GLM',
+    'https://api.z.ai/api/paas/v4',
+    ['GLM_API_KEY', 'ZAI_API_KEY', 'Z_AI_API_KEY'],
+    'GLM_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    '智谱 Z.AI / GLM 开放平台',
+  ),
+  providerDef(
+    'minimax',
+    'MiniMax',
+    'https://api.minimax.io/anthropic',
+    ['MINIMAX_API_KEY'],
+    'MINIMAX_BASE_URL',
+    'anthropic_messages',
+    true,
+    undefined,
+    'MiniMax 国际端（Anthropic Messages 兼容）',
+    ['MiniMax-M2.5', 'MiniMax-M2.5-highspeed'],
+  ),
+  providerDef(
+    'minimax-cn',
+    'MiniMax (China)',
+    'https://api.minimaxi.com/anthropic',
+    ['MINIMAX_CN_API_KEY'],
+    'MINIMAX_CN_BASE_URL',
+    'anthropic_messages',
+    true,
+    undefined,
+    'MiniMax 国内端（Anthropic Messages 兼容）',
+    ['MiniMax-M2.5', 'MiniMax-M2.5-highspeed'],
+  ),
+  providerDef(
+    'alibaba',
+    'Qwen Cloud',
+    'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+    ['DASHSCOPE_API_KEY'],
+    'DASHSCOPE_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    '阿里云百炼 Qwen 国际兼容模式',
+  ),
+  providerDef(
+    'alibaba-coding-plan',
+    'Alibaba Cloud (Coding Plan)',
+    'https://coding-intl.dashscope.aliyuncs.com/v1',
+    ['ALIBABA_CODING_PLAN_API_KEY', 'DASHSCOPE_API_KEY'],
+    'ALIBABA_CODING_PLAN_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    '阿里云百炼 Coding Plan 国际版',
+  ),
+  providerDef(
+    'alibaba-coding-plan-cn',
+    'Alibaba Cloud (Coding Plan, China)',
+    'https://coding.dashscope.aliyuncs.com/v1',
+    ['ALIBABA_CODING_PLAN_CN_API_KEY', 'DASHSCOPE_API_KEY'],
+    'ALIBABA_CODING_PLAN_CN_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    '阿里云百炼 Coding Plan 国内版',
+  ),
+  providerDef('xai', 'xAI', 'https://api.x.ai/v1', ['XAI_API_KEY'], 'XAI_BASE_URL', 'chat_completions', true, undefined, 'xAI Grok 系列模型'),
+  providerDef('groq', 'Groq', 'https://api.groq.com/openai/v1', ['GROQ_API_KEY'], 'GROQ_BASE_URL', 'chat_completions', true, undefined, 'Groq LPU 极速推理'),
+  providerDef('mistral', 'Mistral', 'https://api.mistral.ai/v1', ['MISTRAL_API_KEY'], 'MISTRAL_BASE_URL', 'chat_completions', true, undefined, 'Mistral AI 官方模型'),
+  providerDef('together', 'Together AI', 'https://api.together.ai/v1', ['TOGETHER_API_KEY'], 'TOGETHER_BASE_URL', 'chat_completions', true, undefined, 'Together AI 开源模型云'),
+  providerDef(
+    'fireworks',
+    'Fireworks AI',
+    'https://api.fireworks.ai/inference/v1',
+    ['FIREWORKS_API_KEY'],
+    'FIREWORKS_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    'Fireworks AI 高速无服务器推理',
+  ),
+  providerDef('deepinfra', 'DeepInfra', 'https://api.deepinfra.com/v1/openai', ['DEEPINFRA_API_KEY'], 'DEEPINFRA_BASE_URL', 'chat_completions', true, undefined, 'DeepInfra OpenAI 兼容推理目录'),
+  providerDef('huggingface', 'Hugging Face', 'https://router.huggingface.co/v1', ['HF_TOKEN'], 'HF_BASE_URL', 'chat_completions', true, undefined, 'Hugging Face Inference Router'),
+  providerDef('stepfun', 'StepFun Step Plan', 'https://api.stepfun.ai/step_plan/v1', ['STEPFUN_API_KEY'], 'STEPFUN_BASE_URL', 'chat_completions', true, undefined, '阶跃星辰 StepFun Step Plan'),
+  providerDef('arcee', 'Arcee AI', 'https://api.arcee.ai/api/v1', ['ARCEEAI_API_KEY'], 'ARCEE_BASE_URL', 'chat_completions', true, undefined, 'Arcee AI 托管端点'),
+  providerDef('gmi', 'GMI Cloud', 'https://api.gmi-serving.com/v1', ['GMI_API_KEY'], 'GMI_BASE_URL', 'chat_completions', true, undefined, 'GMI Cloud 推理服务'),
+  providerDef(
+    'tencent-tokenhub',
+    'Tencent TokenHub',
+    'https://tokenhub.tencentmaas.com/v1',
+    ['TOKENHUB_API_KEY'],
+    'TOKENHUB_BASE_URL',
+    'chat_completions',
+    true,
+    undefined,
+    '腾讯云 TokenHub 统一网关',
+  ),
+  providerDef(
+    'tencent-tokenplan',
+    'Tencent TokenPlan',
+    'https://api.lkeap.cloud.tencent.com/plan/anthropic',
+    ['TOKENPLAN_API_KEY'],
+    'TOKENPLAN_BASE_URL',
+    'anthropic_messages',
+    true,
+    undefined,
+    '腾讯云 TokenPlan（Anthropic Messages 协议）',
+  ),
+  providerDef('lmstudio', 'LM Studio', 'http://127.0.0.1:1234/v1', ['LM_API_KEY'], 'LM_BASE_URL', 'chat_completions', false, undefined, '本地 LM Studio 服务（无需 API Key）'),
+  providerDef('ollama', 'Ollama (Local)', 'http://127.0.0.1:11434/v1', ['OLLAMA_API_KEY'], 'OLLAMA_BASE_URL', 'chat_completions', false, undefined, '本地 Ollama 服务（默认 11434 端口）'),
+  providerDef('custom', 'Custom Endpoint', '', ['OPENAI_API_KEY'], 'OPENAI_BASE_URL', 'chat_completions', false),
+];
+
+const PROVIDER_MAP = new Map(HERMES_PROVIDERS.map((entry) => [entry.id, entry]));
+
+const PROVIDER_ALIASES: Record<string, string> = {
+  openai: 'openai-api',
+  google: 'gemini',
+  'google-cloudcode': 'gemini',
+  'google-ai-studio': 'gemini',
+  'google-gemini': 'gemini',
+  vertex: 'gemini',
+  'vertex-ai': 'gemini',
+  'vertex-express': 'gemini',
+  mimo: 'xiaomi',
+  'xiaomi-mimo': 'xiaomi',
+  'deep-seek': 'deepseek',
+  nim: 'nvidia',
+  'nvidia-nim': 'nvidia',
+  claude: 'anthropic',
+  'claude-code': 'anthropic',
+  kimi: 'kimi-coding',
+  moonshot: 'kimi-coding',
+  glm: 'zai',
+  'z-ai': 'zai',
+  'z.ai': 'zai',
+  zhipu: 'zai',
+  dashscope: 'alibaba',
+  qwen: 'alibaba',
+  aliyun: 'alibaba',
+  'alibaba-cloud': 'alibaba',
+  hf: 'huggingface',
+  'hugging-face': 'huggingface',
+  local: 'custom',
+  vllm: 'custom',
+  llamacpp: 'custom',
+  'llama.cpp': 'custom',
+  'llama-cpp': 'custom',
+  'lm-studio': 'lmstudio',
+  lm_studio: 'lmstudio',
+  'deep-infra': 'deepinfra',
+  deep_infra: 'deepinfra',
+  'alibaba-coding-plan-china': 'alibaba-coding-plan-cn',
+};
+
+const API_MODE_ALIASES: Record<string, HermesApiMode> = {
+  openai: 'chat_completions',
+  openai_chat: 'chat_completions',
+  'openai-chat': 'chat_completions',
+  'chat-completions': 'chat_completions',
+  chatcompletions: 'chat_completions',
+  chat_completions: 'chat_completions',
+  anthropic: 'anthropic_messages',
+  'anthropic-messages': 'anthropic_messages',
+  anthropic_messages: 'anthropic_messages',
+  messages: 'anthropic_messages',
+  google: 'gemini_native',
+  gemini: 'gemini_native',
+  'gemini-native': 'gemini_native',
+  gemini_native: 'gemini_native',
+  responses: 'codex_responses',
+  openai_responses: 'codex_responses',
+  'openai-responses': 'codex_responses',
+  codex_responses: 'codex_responses',
+};
+
+export function normalizeProviderId(raw?: string): string {
+  const cleaned = (raw || '').trim().toLowerCase().replace(/\s+/g, '-');
+  if (!cleaned) return '';
+  return PROVIDER_ALIASES[cleaned] || cleaned;
+}
+
+export function getHermesProvider(id?: string): HermesProviderDef | undefined {
+  const norm = normalizeProviderId(id);
+  return norm ? PROVIDER_MAP.get(norm) : undefined;
+}
+
+export function canonicalApiMode(raw?: string): HermesApiMode | undefined {
+  const cleaned = (raw || '').trim().toLowerCase();
+  if (!cleaned) return undefined;
+  return API_MODE_ALIASES[cleaned];
+}
+
+export function isVertexExpressUrl(baseUrl: string): boolean {
+  const normalized = (baseUrl || '').trim().toLowerCase();
+  return normalized.includes('aiplatform.googleapis.com') && !normalized.includes('/endpoints/');
+}
+
+/** Auto-detect Hermes transport mode from base URL (mirrors `runtime_provider._detect_api_mode_for_url`). */
+export function detectApiModeForUrl(baseUrl: string): HermesApiMode | undefined {
+  const trimmed = (baseUrl || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (!trimmed) return undefined;
+  let hostname = '';
+  let pathname = '';
+  try {
+    const parsed = new URL(trimmed);
+    hostname = parsed.hostname.toLowerCase();
+    pathname = parsed.pathname.toLowerCase().replace(/\/+$/, '');
+  } catch {
+    return undefined;
+  }
+  if (hostname === 'generativelanguage.googleapis.com' || isVertexExpressUrl(trimmed)) {
+    return pathname.endsWith('/openai') ? 'chat_completions' : 'gemini_native';
+  }
+  if (hostname === 'api.anthropic.com' || pathname.endsWith('/anthropic') || pathname.endsWith('/anthropic/v1')) {
+    return 'anthropic_messages';
+  }
+  if (hostname === 'api.kimi.com' && trimmed.includes('/coding')) {
+    return 'anthropic_messages';
+  }
+  return undefined;
+}
+
+export function apiModeToFormat(apiMode?: HermesApiMode): ApiFormat {
+  if (apiMode === 'gemini_native') return 'google';
+  if (apiMode === 'anthropic_messages') return 'anthropic';
+  return 'openai';
+}
+
+export function resolveApiFormat(provider: string, override?: ApiFormat, apiUrl = ''): ApiFormat {
+  if (override) return override;
+  const detectedMode = detectApiModeForUrl(apiUrl);
+  if (detectedMode) return apiModeToFormat(detectedMode);
+  const preset = getHermesProvider(provider);
+  if (preset) return apiModeToFormat(preset.apiMode);
+  if (normalizeProviderId(provider) === 'anthropic') return 'anthropic';
+  if (normalizeProviderId(provider) === 'gemini') return 'google';
+  return 'openai';
+}
+
+const THINKING_CANDIDATE_RE =
+  /thinking|reasoner|reasoning|\bo1\b|\bo3\b|\bo4\b|\br1\b|deepseek-(?:r1|v3\.2|v4)|mimo-v2|gemini-(?:2\.5|3|4)|argon|carbon|hydrogen|neon|claude-(?:3\.7|3-7|sonnet-4|opus-4|haiku-4|sonnet-5|opus-5|4|5|fable)|kimi-k[23]|glm-[45]|minimax-m[23]|qwen3|qwq|nemotron-3|gpt-oss|gpt-5|grok-[34]|step-[345]|mistral-large-4/i;
+
+const VISION_CANDIDATE_RE =
+  /vision|\bvl\b|vlm|claude|gemini|gpt-4o|gpt-4\.1|gpt-5|mimo-v2|kimi-k2\.5|kimi-k3|glm-4v|glm-5|qwen.*vl|pixtral|llava|gemma-?4|minimax-m3/i;
+
+export function isThinkingModelCandidate(modelId: string, apiFormat?: ApiFormat): boolean {
+  const lower = (modelId || '').toLowerCase();
+  if (!lower) return false;
+  if (THINKING_CANDIDATE_RE.test(lower)) return true;
+  if (apiFormat === 'google' && /gemini-(?:2\.5|[3-9])/i.test(lower)) return true;
+  if (apiFormat === 'anthropic' && /claude-(?:3\.7|3-7|[4-9]|fable)/i.test(lower)) return true;
+  return false;
+}
+
+export function isVisionModelCandidate(modelId: string, apiFormat?: ApiFormat): boolean {
+  if (apiFormat === 'google' || apiFormat === 'anthropic') return true;
+  return VISION_CANDIDATE_RE.test((modelId || '').toLowerCase());
+}
+
+export const SHORT_PROVIDER_TAGS: Record<string, string> = {
+  xiaomi: 'MiMo',
+  nvidia: 'NIM',
+  'ollama-cloud': 'Ollama',
+  ollama: 'Ollama-Local',
+  gemini: 'Gemini',
+  openrouter: 'OR',
+  deepseek: 'DS',
+  anthropic: 'Claude',
+  'openai-api': 'OpenAI',
+  alibaba: 'Qwen',
+  'alibaba-coding-plan': 'Aliyun',
+  'alibaba-coding-plan-cn': 'Aliyun-CN',
+  xai: 'xAI',
+  zai: 'ZAI',
+  'kimi-coding': 'Kimi',
+  'kimi-coding-cn': 'Kimi-CN',
+  minimax: 'MiniMax',
+  'minimax-cn': 'MiniMax-CN',
+  groq: 'Groq',
+  mistral: 'Mistral',
+  together: 'Together',
+  fireworks: 'FW',
+  deepinfra: 'DI',
+  huggingface: 'HF',
+  stepfun: 'StepFun',
+  arcee: 'Arcee',
+  gmi: 'GMI',
+  'tencent-tokenhub': 'TokenHub',
+  'tencent-tokenplan': 'TokenPlan',
+  lmstudio: 'LMStudio',
+};
+
+function isLoopbackEndpoint(apiUrl: string): boolean {
+  try {
+    const host = new URL((apiUrl || '').trim()).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0';
+  } catch {
+    return false;
+  }
+}
+
+/** Strip redundant `models/` or `vendor/` namespace prefixes when unambiguous. */
+export function compactModelName(modelKey: string, preserveNamespace = false): string {
+  const clean = (modelKey || '').trim().replace(/^models\//i, '');
+  if (!preserveNamespace && clean.includes('/')) {
+    const tail = clean.split('/').pop()?.trim();
+    if (tail) return tail;
+  }
+  return clean;
+}
+
+export function resolveShortProviderTag(opts: {
+  scopeKey?: string;
+  providerId?: string;
+  providerName?: string;
+  apiUrl?: string;
+}): string {
+  const scope = (opts.scopeKey || '').trim();
+  const providerName = (opts.providerName || '').trim();
+  const apiUrl = (opts.apiUrl || '').trim();
+  const normId = normalizeProviderId(opts.providerId || scope);
+
+  if (isVertexExpressUrl(apiUrl) || /vertex/i.test(scope) || /vertex/i.test(providerName)) {
+    return 'Vertex';
+  }
+  if (providerName.includes('本地')) {
+    return '本地';
+  }
+  if (isLoopbackEndpoint(apiUrl) && (normId === 'openai-api' || normId === 'custom')) {
+    if (!providerName || /^(?:local|openai)$/i.test(providerName)) {
+      return '本地';
+    }
+  }
+  if (normId && SHORT_PROVIDER_TAGS[normId]) {
+    return SHORT_PROVIDER_TAGS[normId];
+  }
+  const fallback = (providerName || scope || opts.providerId || '')
+    .replace(/\s*[（(][^）)]*[）)]\s*$/g, '')
+    .trim();
+  if (!fallback) return '';
+  return fallback.length > 12 ? fallback.slice(0, 12).trim() : fallback;
+}
+
+export function formatCompactModelDisplayName(opts: {
+  modelKey: string;
+  scopeKey?: string;
+  providerId?: string;
+  providerName?: string;
+  apiUrl?: string;
+  preserveNamespace?: boolean;
+}): string {
+  const shortModel = compactModelName(opts.modelKey, opts.preserveNamespace);
+  const tag = resolveShortProviderTag(opts);
+  return tag ? `${shortModel} (${tag})` : shortModel;
+}

@@ -1,0 +1,227 @@
+import { createHash } from 'node:crypto';
+
+export interface CatalogIdentity {
+  name: string;
+  externalModelName?: string;
+  displayName?: string;
+}
+
+export const THINKING_LEVEL_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ThinkingLevelSuffix = (typeof THINKING_LEVEL_ORDER)[number];
+
+const THINKING_DISPLAY_NAMES: Record<ThinkingLevelSuffix, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra High',
+  max: 'Max',
+};
+
+const THINKING_VARIANT_NAME_RE = /^(.+)@(low|medium|high|xhigh|max)$/i;
+const STRIP_THINKING_SUFFIX_RE = /\s*\((?:low|medium|high|xhigh|extra(?:\s+high)?|max)(?:\s+thinking)?\)\s*$/i;
+
+export interface ParsedThinkingVariantName {
+  baseName: string;
+  level: ThinkingLevelSuffix;
+}
+
+export function parseThinkingVariantName(name: string): ParsedThinkingVariantName | undefined {
+  const match = THINKING_VARIANT_NAME_RE.exec(name);
+  if (!match) return undefined;
+  return {
+    baseName: match[1],
+    level: match[2].toLowerCase() as ThinkingLevelSuffix,
+  };
+}
+
+const slugPart = (value: string) =>
+  value
+    .replace(/^models\//, '')
+    .replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+export function legacyModelSlug(model: CatalogIdentity): string {
+  return 'custom-' + slugPart(model.externalModelName || model.name);
+}
+export function legacyLocalModelSlug(model: CatalogIdentity): string {
+  return `custom-${slugPart(model.name)}-${createHash('sha256').update(model.name).digest('hex').slice(0, 12)}`;
+}
+/** An always-available routing alias tied to the saved model; thinking variants share `<groupKey>-<level>`. */
+export function localModelSlug(model: CatalogIdentity): string {
+  const variant = parseThinkingVariantName(model.name);
+  if (variant) {
+    const groupKey = `custom-${slugPart(variant.baseName)}-${createHash('sha256').update(variant.baseName).digest('hex').slice(0, 12)}`;
+    return `${groupKey}-${variant.level}`;
+  }
+  return legacyLocalModelSlug(model);
+}
+export function catalogModelSlug(model: CatalogIdentity, models: CatalogIdentity[]): string {
+  const variant = parseThinkingVariantName(model.name);
+  if (
+    variant &&
+    models.filter((item) => parseThinkingVariantName(item.name)?.baseName === variant.baseName).length >= 2
+  ) {
+    return localModelSlug(model);
+  }
+  const legacy = legacyModelSlug(model);
+  return models.filter((item) => legacyModelSlug(item) === legacy).length === 1 &&
+    !models.some(
+      (item) =>
+        item.name !== model.name && (localModelSlug(item) === legacy || legacyLocalModelSlug(item) === legacy),
+    )
+    ? legacy
+    : localModelSlug(model);
+}
+export function matchesModelSlug(model: CatalogIdentity, value: string, models: CatalogIdentity[]): boolean {
+  const id = value.replace(/^models\//, '');
+  return id === localModelSlug(model) || id === legacyLocalModelSlug(model) || id === catalogModelSlug(model, models);
+}
+
+/** The native IDE resolves sorted options by label, so display labels must also be unique. */
+export function catalogDisplayNames(models: CatalogIdentity[], upstream: unknown = {}): Map<string, string> {
+  const used = new Set<string>();
+  if (upstream && typeof upstream === 'object') {
+    for (const key of ['models', 'availableModels', 'available_models']) {
+      const collection = (upstream as Record<string, unknown>)[key];
+      if (!collection || typeof collection !== 'object') continue;
+      for (const entry of Object.values(collection)) {
+        if (typeof entry?.displayName === 'string') used.add(entry.displayName);
+      }
+    }
+  }
+  const counts = new Map<string, number>();
+  for (const model of models) {
+    const label = model.displayName || model.name;
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  const labels = new Map<string, string>();
+  for (const model of [...models].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    const base = model.displayName || model.name;
+    let label = base;
+    if (counts.get(base)! > 1 || used.has(label)) label = `${base} (${model.name.replace(/^models\//, '')})`;
+    let suffix = 2;
+    while (used.has(label)) label = `${base} (${model.name.replace(/^models\//, '')} #${suffix++})`;
+    used.add(label);
+    labels.set(model.name, label);
+  }
+  return labels;
+}
+
+export interface CatalogEntry {
+  slug: string;
+  mapEntry: Record<string, unknown>;
+  listEntry: Record<string, unknown>;
+}
+
+export interface SupportedThinkingLevelEntry {
+  thinkingSuffix: ThinkingLevelSuffix;
+  thinkingDisplayName: string;
+}
+
+export interface GroupedModelEntry {
+  displayName: string;
+  supportedThinkingLevels: SupportedThinkingLevelEntry[];
+}
+
+export interface GroupedModelSourceItem {
+  name: string;
+  slug: string;
+  displayName: string;
+}
+
+/** Group multi-level `@effort` custom models into Antigravity 2.34.0+ `groupedModels` families. */
+export function buildCustomGroupedModels(items: GroupedModelSourceItem[]): Record<string, GroupedModelEntry> {
+  const groups = new Map<string, { displayName: string; levels: Set<ThinkingLevelSuffix> }>();
+  for (const item of items) {
+    const variant = parseThinkingVariantName(item.name);
+    if (!variant) continue;
+    const suffix = `-${variant.level}`;
+    if (!item.slug.endsWith(suffix)) continue;
+    const groupKey = item.slug.slice(0, -suffix.length);
+    if (!groupKey) continue;
+    const displayName = item.displayName.replace(STRIP_THINKING_SUFFIX_RE, '').trim() || item.displayName;
+    let group = groups.get(groupKey);
+    if (!group) {
+      group = { displayName, levels: new Set<ThinkingLevelSuffix>() };
+      groups.set(groupKey, group);
+    } else if (!group.displayName && displayName) {
+      group.displayName = displayName;
+    }
+    group.levels.add(variant.level);
+  }
+  const result: Record<string, GroupedModelEntry> = {};
+  for (const [groupKey, group] of groups) {
+    if (group.levels.size < 2) continue;
+    result[groupKey] = {
+      displayName: group.displayName,
+      supportedThinkingLevels: THINKING_LEVEL_ORDER.filter((lvl) => group.levels.has(lvl)).map((lvl) => ({
+        thinkingSuffix: lvl,
+        thinkingDisplayName: THINKING_DISPLAY_NAMES[lvl],
+      })),
+    };
+  }
+  return result;
+}
+
+/** Preserve native metadata while advertising only configured custom models in every response shape. */
+export function mergeCloudCodeCatalog(
+  upstream: unknown,
+  entries: CatalogEntry[],
+  groupedModels?: Record<string, GroupedModelEntry>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> =
+    upstream && typeof upstream === 'object' && !Array.isArray(upstream)
+      ? { ...(upstream as Record<string, unknown>) }
+      : {};
+  let merged = false;
+  for (const key of ['models', 'availableModels', 'available_models']) {
+    const value = result[key];
+    if (Array.isArray(value)) {
+      const customNames = new Set(entries.map((entry) => entry.listEntry.name));
+      result[key] = [
+        ...entries.map((entry) => ({ ...entry.listEntry })),
+        ...value.filter((item) => !customNames.has(item?.name)),
+      ];
+      merged = true;
+    } else if (value && typeof value === 'object') {
+      result[key] = {
+        ...(value as Record<string, unknown>),
+        ...Object.fromEntries(entries.map((entry) => [entry.slug, { ...entry.mapEntry }])),
+      };
+      merged = true;
+    }
+  }
+  if (!merged) result.models = Object.fromEntries(entries.map((entry) => [entry.slug, { ...entry.mapEntry }]));
+  if (!entries.length) return result;
+
+  if (groupedModels && Object.keys(groupedModels).length > 0) {
+    const existingGrouped =
+      result.groupedModels && typeof result.groupedModels === 'object' && !Array.isArray(result.groupedModels)
+        ? (result.groupedModels as Record<string, unknown>)
+        : undefined;
+    result.groupedModels = {
+      ...groupedModels,
+      ...(existingGrouped || {}),
+    };
+  }
+
+  const ids = [...new Set(entries.map((entry) => entry.slug))];
+  const sorts = Array.isArray(result.agentModelSorts) ? result.agentModelSorts : [];
+  let attached = false;
+  result.agentModelSorts = sorts.map((sort) => {
+    if (!sort || typeof sort !== 'object' || !Array.isArray(sort.groups)) return sort;
+    return {
+      ...sort,
+      groups: sort.groups.map((group: unknown) => {
+        if (!group || typeof group !== 'object') return group;
+        const original = group as Record<string, unknown>;
+        if (!Array.isArray(original.modelIds)) return group;
+        attached = true;
+        return { ...original, modelIds: [...new Set([...original.modelIds, ...ids])] };
+      }),
+    };
+  });
+  if (!attached)
+    (result.agentModelSorts as unknown[]).push({ displayName: 'Custom models', groups: [{ modelIds: ids }] });
+  return result;
+}

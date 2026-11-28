@@ -1,0 +1,43 @@
+# Dependency directories
+node_modules/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Development artifacts & lock
+scratch/
+deploy.lock
+*.deploy.lock
+.git_backup/
+coverage/
+
+# Runtime secrets, configs, caches & diagnostics
+.env
+.env.*
+!.env.example
+hermes_models.yaml
+models.yaml
+last_custom_400_payload.json
+last_native_catalog.json
+provider_models_cache.json
+custom_model_identities.json
+*.bak
+*.backup
+
+# Compiled binary mocks
+dist/__mocks__/
+dist/*.test.js
+dist/**/*.test.js
+
+# Exclude extra font binaries and archives in theme-patch
+theme-patch/fonts/*.ttc
+theme-patch/fonts/*.zip
+theme-patch/fonts/*.ttf
+theme-patch/fonts/*.otf

@@ -1,0 +1,1188 @@
+/**
+ * Atomic, secret-safe reader/writer for Hermes-style Antigravity configs
+ * (`hermes_models.yaml` and `.env`). Never stores raw API keys in YAML or caches,
+ * and never exposes raw API keys to the renderer process.
+ */
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  DEFAULT_THINKING_LEVELS,
+  NATIVE_THINKING_LEVEL_VALUE,
+  THINKING_LEVEL_ORDER,
+  apiModeToFormat,
+  canonicalApiMode,
+  compactModelName,
+  detectApiModeForUrl,
+  formatCompactModelDisplayName,
+  getHermesProvider,
+  HERMES_PROVIDERS,
+  isThinkingModelCandidate,
+  isVisionModelCandidate,
+  normalizeProviderId,
+  type HermesApiMode,
+  type ThinkingLevelKey,
+} from './providerRegistry';
+import { normalizeGeminiBaseUrl } from './geminiNativeAdapter';
+import { getEnvPreferDotEnv, hasUsableSecret, loadHermesDotEnv } from './dotenv';
+import { parseYaml } from './yamlParser';
+import { loadHermesModels, parseThinkingLevels, stripTrailingThinkingSuffix } from './configLoader';
+import { readDiscoveryCache, type DiscoveredModel } from './modelDiscovery';
+import { getProviderEffortRouteMap, type EffortRoutePreview } from './reasoningPolicy';
+
+export type LogicalThinkingMode = 'multi' | 'fixed' | 'off';
+
+export interface SelectedModelState {
+  modelKey: string;
+  externalModelName: string;
+  displayName: string;
+  defaultDisplayName?: string;
+  hasCustomDisplayName?: boolean;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  supportsThinking: boolean;
+  supportsVision: boolean;
+  thinkingMode: LogicalThinkingMode;
+  thinkingLevels: ThinkingLevelKey[];
+  fixedEffort?: ThinkingLevelKey;
+  variantCount: number;
+  effortRoutes?: Record<ThinkingLevelKey, EffortRoutePreview>;
+}
+
+export interface ProviderUiState {
+  scopeKey: string;
+  providerId: string;
+  name: string;
+  description: string;
+  apiMode: HermesApiMode;
+  baseUrl: string;
+  defaultBaseUrl: string;
+  isBaseUrlOverridden: boolean;
+  keyEnv: string;
+  keyRequired: boolean;
+  hasApiKey: boolean;
+  maskedKey: string;
+  configured: boolean;
+  isCustom: boolean;
+  enabled: boolean;
+  selectedModels: SelectedModelState[];
+  cachedModels?: DiscoveredModel[];
+  cachedFetchedAt?: number;
+  cachedUsedFallback?: boolean;
+}
+
+export function maskSecret(secret: string): string {
+  const trimmed = (secret || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 4) return '****';
+  if (trimmed.length <= 8) return `${trimmed.slice(0, 2)}...${trimmed.slice(-2)}`;
+  return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
+}
+
+function asPositiveInt(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value;
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function writeFileAtomic(filename: string, contents: string, mode = 0o600): void {
+  fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+  const temp = `${filename}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temp, contents, { encoding: 'utf8', mode, flag: 'wx' });
+    fs.renameSync(temp, filename);
+  } finally {
+    if (fs.existsSync(temp)) fs.unlinkSync(temp);
+  }
+}
+
+function formatEnvValue(value: string): string {
+  if (/^[A-Za-z0-9._:/+-]+$/.test(value)) return value;
+  const escaped = value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\t/g, '\\t');
+  return `"${escaped}"`;
+}
+
+export function upsertDotEnvVars(dataDirectory: string, updates: Record<string, string | null>): void {
+  const envPath = path.join(dataDirectory, '.env');
+  for (const key of Object.keys(updates)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      throw new Error(`Invalid environment variable name: ${key}`);
+    }
+  }
+  let raw = '';
+  try {
+    raw = fs.readFileSync(envPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const hadBom = raw.startsWith('\uFEFF');
+  const body = hadBom ? raw.slice(1) : raw;
+  const eol = body.includes('\r\n') ? '\r\n' : '\n';
+  const lines = body.length > 0 ? body.replace(/\r\n/g, '\n').split('\n') : [];
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+
+  const handled = new Set<string>();
+  const nextLines: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const match = trimmed.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+    if (match && Object.prototype.hasOwnProperty.call(updates, match[1])) {
+      const key = match[1];
+      handled.add(key);
+      const nextVal = updates[key];
+      if (nextVal === null || nextVal.trim() === '') {
+        continue;
+      }
+      nextLines.push(`${key}=${formatEnvValue(nextVal.trim())}`);
+      continue;
+    }
+    nextLines.push(line);
+  }
+
+  for (const [key, value] of Object.entries(updates)) {
+    if (handled.has(key) || value === null || value.trim() === '') continue;
+    nextLines.push(`${key}=${formatEnvValue(value.trim())}`);
+  }
+
+  const output = (hadBom ? '\uFEFF' : '') + (nextLines.length ? nextLines.join(eol) + eol : '');
+  writeFileAtomic(envPath, output, 0o600);
+}
+
+const ENV_REF_ONLY_RE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/;
+
+function serializeYamlKey(key: string): string {
+  if (
+    key === '' ||
+    /^\s|\s$/.test(key) ||
+    /:\s|:\s*$|["'#{}[\],&*!|>%@`\r\n\t]|^(?:true|false|null|~|-?\d)/.test(key) ||
+    key.startsWith('-')
+  ) {
+    return JSON.stringify(key);
+  }
+  return key;
+}
+
+function serializeYamlScalar(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value === 'boolean' || typeof value === 'number') {
+    return Number.isFinite(value) || typeof value === 'boolean' ? String(value) : 'null';
+  }
+  const str = String(value);
+  if (ENV_REF_ONLY_RE.test(str)) return str;
+  if (
+    str === '' ||
+    /^\s|\s$/.test(str) ||
+    /[\r\n\t"'#{}[\],]|:\s|:\s*$|\s#/.test(str) ||
+    /^(?:true|false|null|~|-?(?:0|[1-9]\d*)(?:\.\d+)?)$/i.test(str) ||
+    /^[*&!|>%@`-]/.test(str)
+  ) {
+    return JSON.stringify(str);
+  }
+  return str;
+}
+
+function isSimpleInlineScalar(value: unknown): boolean {
+  if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'number') return true;
+  if (typeof value === 'string') return !/[\r\n]/.test(value) && value.length <= 48;
+  return false;
+}
+
+function canInlineArray(arr: unknown[]): boolean {
+  return arr.length <= 8 && arr.every(isSimpleInlineScalar) && arr.map(serializeYamlScalar).join(', ').length <= 72;
+}
+
+function serializeYamlNode(value: unknown, indent: number, lines: string[]): void {
+  const pad = ' '.repeat(indent);
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const rec = item as Record<string, unknown>;
+        const entries = Object.entries(rec).filter(([, v]) => v !== undefined);
+        if (entries.length === 0) {
+          lines.push(`${pad}- {}`);
+          continue;
+        }
+        // Place scalar fields before nested blocks so sequence items serialize cleanly.
+        const sortedEntries = [
+          ...entries.filter(([, v]) => v === null || typeof v !== 'object'),
+          ...entries.filter(([, v]) => v !== null && typeof v === 'object'),
+        ];
+        sortedEntries.forEach(([k, v], idx) => {
+          const prefix = idx === 0 ? `${pad}- ` : `${pad}  `;
+          const keyText = serializeYamlKey(k);
+          if (v && typeof v === 'object' && !Array.isArray(v)) {
+            const subEntries = Object.entries(v as Record<string, unknown>).filter(([, sv]) => sv !== undefined);
+            if (subEntries.length === 0) {
+              lines.push(`${prefix}${keyText}: {}`);
+            } else {
+              lines.push(`${prefix}${keyText}:`);
+              serializeYamlNode(v, indent + 4, lines);
+            }
+          } else if (Array.isArray(v)) {
+            if (v.length === 0) lines.push(`${prefix}${keyText}: []`);
+            else if (canInlineArray(v)) lines.push(`${prefix}${keyText}: [${v.map(serializeYamlScalar).join(', ')}]`);
+            else {
+              lines.push(`${prefix}${keyText}:`);
+              serializeYamlNode(v, indent + 4, lines);
+            }
+          } else {
+            lines.push(`${prefix}${keyText}: ${serializeYamlScalar(v)}`);
+          }
+        });
+      } else if (Array.isArray(item)) {
+        if (item.length === 0) lines.push(`${pad}- []`);
+        else if (canInlineArray(item)) lines.push(`${pad}- [${item.map(serializeYamlScalar).join(', ')}]`);
+        else {
+          lines.push(`${pad}-`);
+          serializeYamlNode(item, indent + 2, lines);
+        }
+      } else {
+        lines.push(`${pad}- ${serializeYamlScalar(item)}`);
+      }
+    }
+    return;
+  }
+
+  const obj = value as Record<string, unknown>;
+  for (const [key, val] of Object.entries(obj)) {
+    if (val === undefined) continue;
+    const keyText = serializeYamlKey(key);
+    if (Array.isArray(val)) {
+      if (val.length === 0) lines.push(`${pad}${keyText}: []`);
+      else if (canInlineArray(val)) lines.push(`${pad}${keyText}: [${val.map(serializeYamlScalar).join(', ')}]`);
+      else {
+        lines.push(`${pad}${keyText}:`);
+        serializeYamlNode(val, indent + 2, lines);
+      }
+    } else if (val && typeof val === 'object') {
+      const subEntries = Object.entries(val as Record<string, unknown>).filter(([, v]) => v !== undefined);
+      if (subEntries.length === 0) {
+        lines.push(`${pad}${keyText}: {}`);
+      } else {
+        lines.push(`${pad}${keyText}:`);
+        serializeYamlNode(val, indent + 2, lines);
+      }
+    } else {
+      lines.push(`${pad}${keyText}: ${serializeYamlScalar(val)}`);
+    }
+  }
+}
+
+export function serializeYaml(doc: Record<string, unknown>): string {
+  const lines: string[] = [];
+  const entries = Object.entries(doc).filter(([, v]) => v !== undefined);
+  entries.forEach(([key, value], idx) => {
+    serializeYamlNode({ [key]: value }, 0, lines);
+    if (idx < entries.length - 1) lines.push('');
+  });
+  return lines.join('\n') + '\n';
+}
+
+const DEFAULT_YAML_HEADER = [
+  '# Antigravity 独立 Hermes 同构模型配置文件',
+  '# 密钥统一存放于同目录 .env 文件中；支持在设置页直接管理提供方、自动识别模型与自由切换思考等级。',
+  '',
+].join('\n');
+
+function extractYamlLeadingComments(raw: string): string {
+  const normalized = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const comments: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      comments.push(line);
+      continue;
+    }
+    break;
+  }
+  while (comments.length && !comments[comments.length - 1].trim()) comments.pop();
+  return comments.length ? comments.join('\n') + '\n\n' : '';
+}
+
+function resolveWritableYamlPath(dataDirectory: string): { yamlPath: string; doc: Record<string, unknown>; header: string } {
+  const primary = path.join(dataDirectory, 'hermes_models.yaml');
+  const legacyAlt = path.join(dataDirectory, 'models.yaml');
+  const target = fs.existsSync(primary) ? primary : fs.existsSync(legacyAlt) ? legacyAlt : primary;
+  if (!fs.existsSync(target)) {
+    return { yamlPath: target, doc: { providers: {}, custom_providers: [] }, header: DEFAULT_YAML_HEADER };
+  }
+  const raw = fs.readFileSync(target, 'utf8');
+  const parsed = parseYaml(raw);
+  const header = extractYamlLeadingComments(raw) || DEFAULT_YAML_HEADER;
+  return { yamlPath: target, doc: parsed, header };
+}
+
+function writeYamlDoc(yamlPath: string, doc: Record<string, unknown>, header: string): void {
+  const ordered: Record<string, unknown> = {};
+  if (doc.model !== undefined) ordered.model = doc.model;
+  ordered.providers = asRecord(doc.providers) || {};
+  for (const [k, v] of Object.entries(doc)) {
+    if (k !== 'model' && k !== 'providers' && k !== 'custom_providers') ordered[k] = v;
+  }
+  ordered.custom_providers = Array.isArray(doc.custom_providers) ? doc.custom_providers : [];
+  writeFileAtomic(yamlPath, `${header}${serializeYaml(ordered)}`, 0o600);
+}
+
+function expandEnvRefs(raw: string, dotEnv: Record<string, string>): string {
+  return raw.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name: string) => getEnvPreferDotEnv(name, dotEnv));
+}
+
+function customKeyEnvName(scopeKey: string): string {
+  const cleaned = (scopeKey || '').trim();
+  const slug = cleaned
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (/[^\u0020-\u007e]/.test(cleaned) || !slug) {
+    const hash8 = createHash('sha256').update(cleaned).digest('hex').slice(0, 8).toUpperCase();
+    return slug ? `HERMES_CUSTOM_${slug}_${hash8}_API_KEY` : `HERMES_CUSTOM_${hash8}_API_KEY`;
+  }
+  return `HERMES_CUSTOM_${slug}_API_KEY`;
+}
+
+function pickStringRecord(raw: unknown): Record<string, string> | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function resolveKeyEnvForProvider(
+  scopeKey: string,
+  providerId: string,
+  entry: Record<string, unknown> | undefined,
+  dotEnv: Record<string, string>,
+  isCustom = false,
+): { keyEnv: string; secret: string } {
+  const inline = entry ? asString(entry.api_key ?? entry.apiKey) : '';
+  const explicitEnv = entry ? asString(entry.key_env ?? entry.api_key_env ?? entry.apiKeyEnv) : '';
+  if (explicitEnv) {
+    const val = getEnvPreferDotEnv(explicitEnv, dotEnv);
+    return {
+      keyEnv: explicitEnv,
+      secret: hasUsableSecret(val) ? val : hasUsableSecret(inline) ? inline : '',
+    };
+  }
+  const preset = getHermesProvider(providerId);
+  if (preset) {
+    for (const candidate of preset.apiKeyEnvVars) {
+      const val = getEnvPreferDotEnv(candidate, dotEnv);
+      if (hasUsableSecret(val)) return { keyEnv: candidate, secret: val };
+    }
+    return {
+      keyEnv: preset.apiKeyEnvVars[0] || (isCustom ? customKeyEnvName(scopeKey) : 'OPENAI_API_KEY'),
+      secret: hasUsableSecret(inline) ? inline : '',
+    };
+  }
+  const fallbackEnv = customKeyEnvName(scopeKey);
+  const val = getEnvPreferDotEnv(fallbackEnv, dotEnv);
+  return {
+    keyEnv: fallbackEnv,
+    secret: hasUsableSecret(val) ? val : hasUsableSecret(inline) ? inline : '',
+  };
+}
+
+function normalizeModelsObject(rawModels: unknown, defaultModel?: string): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  if (Array.isArray(rawModels)) {
+    for (const item of rawModels) {
+      if (typeof item === 'string' && item.trim()) {
+        out[item.trim()] = {};
+      } else {
+        const rec = asRecord(item);
+        const id = asString(rec?.id ?? rec?.model ?? rec?.name);
+        if (id && rec) {
+          const copy = { ...rec };
+          delete copy.id;
+          out[id] = copy;
+        }
+      }
+    }
+  } else {
+    const map = asRecord(rawModels);
+    if (map) {
+      for (const [k, v] of Object.entries(map)) {
+        if (!k.trim()) continue;
+        out[k.trim()] = { ...(asRecord(v) || {}) };
+      }
+    }
+  }
+  if (defaultModel && !Object.prototype.hasOwnProperty.call(out, defaultModel)) {
+    out[defaultModel] = {};
+  }
+  return out;
+}
+
+function summarizeSelectedModel(
+  modelKey: string,
+  meta: Record<string, unknown>,
+  entry: Record<string, unknown>,
+  providerName: string,
+  apiMode: HermesApiMode,
+  scopeKey: string,
+  providerId: string,
+  baseUrl: string,
+  preserveNamespace = false,
+): SelectedModelState {
+  const externalModelName = asString(meta.model ?? meta.external_model_name ?? meta.externalModelName ?? meta.id) || modelKey;
+  const format = apiModeToFormat(apiMode);
+  const defaultDisplayName = formatCompactModelDisplayName({
+    modelKey,
+    scopeKey,
+    providerId,
+    providerName,
+    apiUrl: baseUrl,
+    preserveNamespace,
+  });
+  const explicitDisplayName = asString(meta.display_name ?? meta.displayName);
+  const rawDisplay = explicitDisplayName || defaultDisplayName;
+  const rawThinkingLevels =
+    meta.thinking_levels !== undefined
+      ? meta.thinking_levels
+      : meta.thinkingLevels !== undefined
+        ? meta.thinkingLevels
+        : entry.thinking_levels !== undefined
+          ? entry.thinking_levels
+          : entry.thinkingLevels;
+  const parsedLevels = parseThinkingLevels(rawThinkingLevels);
+  const rawEffort = asString(meta.reasoning_effort ?? meta.reasoningEffort ?? entry.reasoning_effort).toLowerCase();
+  const explicitThinking =
+    typeof meta.supports_thinking === 'boolean'
+      ? meta.supports_thinking
+      : typeof entry.supports_thinking === 'boolean'
+        ? entry.supports_thinking
+        : undefined;
+  const explicitVision =
+    typeof meta.supports_vision === 'boolean'
+      ? meta.supports_vision
+      : typeof entry.supports_vision === 'boolean'
+        ? entry.supports_vision
+        : undefined;
+
+  let thinkingMode: LogicalThinkingMode = 'off';
+  let thinkingLevels: ThinkingLevelKey[] = [];
+  let fixedEffort: ThinkingLevelKey | undefined;
+  let variantCount = 1;
+  let supportsThinking = explicitThinking ?? isThinkingModelCandidate(externalModelName, format);
+
+  if (parsedLevels.mode === 'off') {
+    thinkingMode = 'off';
+    supportsThinking = false;
+  } else if (parsedLevels.mode === 'levels') {
+    thinkingLevels = [...parsedLevels.levels];
+    supportsThinking = true;
+    if (thinkingLevels.length >= 2) {
+      thinkingMode = 'multi';
+      variantCount = thinkingLevels.length;
+    } else if (thinkingLevels.length === 1) {
+      thinkingMode = 'fixed';
+      fixedEffort = thinkingLevels[0];
+    }
+  } else if (rawEffort === 'none') {
+    thinkingMode = 'off';
+    supportsThinking = false;
+  } else if (rawEffort === 'low' || rawEffort === 'medium' || rawEffort === 'high' || rawEffort === 'xhigh' || rawEffort === 'max') {
+    thinkingMode = 'fixed';
+    fixedEffort = rawEffort;
+    thinkingLevels = [rawEffort];
+    supportsThinking = true;
+  } else if (rawEffort === 'extra') {
+    thinkingMode = 'fixed';
+    fixedEffort = 'xhigh';
+    thinkingLevels = ['xhigh'];
+    supportsThinking = true;
+  } else if (rawEffort === 'ultra') {
+    thinkingMode = 'fixed';
+    fixedEffort = 'max';
+    thinkingLevels = ['max'];
+    supportsThinking = true;
+  } else if (rawEffort === 'minimal') {
+    thinkingMode = 'fixed';
+    fixedEffort = 'low';
+    thinkingLevels = ['low'];
+    supportsThinking = true;
+  } else {
+    thinkingMode = 'off';
+  }
+
+  const normalizedBaseUrl =
+    format === 'google' ? normalizeGeminiBaseUrl(baseUrl) : (baseUrl || '').trim().replace(/\/+$/, '');
+
+  return {
+    modelKey,
+    externalModelName,
+    displayName: thinkingMode === 'multi' ? stripTrailingThinkingSuffix(rawDisplay) : rawDisplay,
+    defaultDisplayName,
+    hasCustomDisplayName: Boolean(explicitDisplayName),
+    ...(asPositiveInt(meta.context_length ?? meta.contextLength ?? entry.context_length) !== undefined
+      ? { contextWindow: asPositiveInt(meta.context_length ?? meta.contextLength ?? entry.context_length) }
+      : {}),
+    ...(asPositiveInt(meta.max_output_tokens ?? meta.maxOutputTokens ?? entry.max_output_tokens) !== undefined
+      ? { maxOutputTokens: asPositiveInt(meta.max_output_tokens ?? meta.maxOutputTokens ?? entry.max_output_tokens) }
+      : {}),
+    supportsThinking,
+    supportsVision: explicitVision ?? isVisionModelCandidate(externalModelName, format),
+    thinkingMode,
+    thinkingLevels,
+    ...(fixedEffort ? { fixedEffort } : {}),
+    variantCount,
+    effortRoutes: getProviderEffortRouteMap(providerId, externalModelName, normalizedBaseUrl, format),
+  };
+}
+
+function buildStateFromEntry(
+  dataDirectory: string,
+  scopeKey: string,
+  entry: Record<string, unknown>,
+  isCustom: boolean,
+  dotEnv: Record<string, string>,
+): ProviderUiState {
+  const rawProvider = asString(entry.provider) || scopeKey;
+  const providerId = normalizeProviderId(rawProvider) || 'custom';
+  const preset = getHermesProvider(providerId);
+  const { keyEnv, secret } = resolveKeyEnvForProvider(scopeKey, providerId, entry, dotEnv, isCustom);
+
+  const presetBaseOverride = preset?.baseUrlEnvVar ? getEnvPreferDotEnv(preset.baseUrlEnvVar, dotEnv) : '';
+  const rawYamlUrl = asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api);
+  const resolvedUrl = expandEnvRefs(rawYamlUrl, dotEnv) || presetBaseOverride || preset?.defaultBaseUrl || '';
+  const defaultBaseUrl = preset?.defaultBaseUrl || '';
+  const apiMode: HermesApiMode =
+    canonicalApiMode(asString(entry.api_mode ?? entry.apiMode)) ||
+    detectApiModeForUrl(resolvedUrl) ||
+    preset?.apiMode ||
+    'chat_completions';
+
+  const displayName = asString(entry.name) || preset?.name || scopeKey;
+  const modelsMap = normalizeModelsObject(
+    entry.models,
+    asString(entry.model ?? entry.default_model ?? entry.defaultModel) || undefined,
+  );
+  const activeEntries = Object.entries(modelsMap).filter(([, meta]) => meta.enabled !== false);
+  const shortSlugCounts = new Map<string, number>();
+  for (const [modelKey] of activeEntries) {
+    const shortSlug = compactModelName(modelKey);
+    shortSlugCounts.set(shortSlug, (shortSlugCounts.get(shortSlug) || 0) + 1);
+  }
+  const selectedModels: SelectedModelState[] = activeEntries.map(([modelKey, meta]) =>
+    summarizeSelectedModel(
+      modelKey,
+      meta,
+      entry,
+      displayName,
+      apiMode,
+      scopeKey,
+      providerId,
+      resolvedUrl,
+      (shortSlugCounts.get(compactModelName(modelKey)) || 0) > 1,
+    ),
+  );
+
+  const cache = resolvedUrl ? readDiscoveryCache(dataDirectory, scopeKey, resolvedUrl, secret) : undefined;
+  const isBaseUrlOverridden = Boolean(
+    resolvedUrl && defaultBaseUrl && resolvedUrl.replace(/\/+$/, '').toLowerCase() !== defaultBaseUrl.replace(/\/+$/, '').toLowerCase(),
+  );
+
+  return {
+    scopeKey,
+    providerId,
+    name: displayName,
+    description: asString(entry.description) || preset?.description || (isCustom ? `自定义中转节点 (${resolvedUrl || '未填 URL'})` : ''),
+    apiMode,
+    baseUrl: resolvedUrl,
+    defaultBaseUrl,
+    isBaseUrlOverridden,
+    keyEnv,
+    keyRequired: preset ? preset.keyRequired : true,
+    hasApiKey: Boolean(secret),
+    maskedKey: maskSecret(secret),
+    configured: Boolean(secret) || selectedModels.length > 0 || isCustom || isBaseUrlOverridden,
+    isCustom,
+    enabled: entry.enabled !== false,
+    selectedModels,
+    ...(cache ? { cachedModels: cache.models, cachedFetchedAt: cache.fetchedAt, cachedUsedFallback: cache.usedFallback } : {}),
+  };
+}
+
+export function listProviderStates(dataDirectory: string): ProviderUiState[] {
+  const dotEnv = loadHermesDotEnv(dataDirectory);
+  const { doc } = resolveWritableYamlPath(dataDirectory);
+  const results: ProviderUiState[] = [];
+  const coveredBuiltinIds = new Set<string>();
+  const seenScopes = new Set<string>();
+
+  const providersMap = asRecord(doc.providers);
+  if (providersMap) {
+    for (const [scopeKey, rawEntry] of Object.entries(providersMap)) {
+      const entry = asRecord(rawEntry);
+      if (!entry) continue;
+      seenScopes.add(scopeKey);
+      const state = buildStateFromEntry(dataDirectory, scopeKey, entry, false, dotEnv);
+      coveredBuiltinIds.add(state.providerId);
+      results.push(state);
+    }
+  }
+
+  if (Array.isArray(doc.custom_providers)) {
+    doc.custom_providers.forEach((rawEntry, index) => {
+      const entry = asRecord(rawEntry);
+      if (!entry) return;
+      const scopeKey = asString(entry.name) || `custom-${index + 1}`;
+      seenScopes.add(scopeKey);
+      results.push(buildStateFromEntry(dataDirectory, scopeKey, entry, true, dotEnv));
+    });
+  }
+
+  const remainingBuiltins: ProviderUiState[] = [];
+  for (const preset of HERMES_PROVIDERS) {
+    if (preset.id === 'custom') continue;
+    if (coveredBuiltinIds.has(preset.id) || seenScopes.has(preset.id)) continue;
+    const { keyEnv, secret } = resolveKeyEnvForProvider(preset.id, preset.id, undefined, dotEnv, false);
+    const envBase = preset.baseUrlEnvVar ? getEnvPreferDotEnv(preset.baseUrlEnvVar, dotEnv) : '';
+    const effectiveUrl = envBase || preset.defaultBaseUrl;
+    const cache = effectiveUrl ? readDiscoveryCache(dataDirectory, preset.id, effectiveUrl, secret) : undefined;
+    remainingBuiltins.push({
+      scopeKey: preset.id,
+      providerId: preset.id,
+      name: preset.name,
+      description: preset.description || '',
+      apiMode: preset.apiMode,
+      baseUrl: effectiveUrl,
+      defaultBaseUrl: preset.defaultBaseUrl,
+      isBaseUrlOverridden: Boolean(envBase && envBase.replace(/\/+$/, '') !== preset.defaultBaseUrl.replace(/\/+$/, '')),
+      keyEnv,
+      keyRequired: preset.keyRequired,
+      hasApiKey: Boolean(secret),
+      maskedKey: maskSecret(secret),
+      configured: Boolean(secret),
+      isCustom: false,
+      enabled: true,
+      selectedModels: [],
+      ...(cache ? { cachedModels: cache.models, cachedFetchedAt: cache.fetchedAt, cachedUsedFallback: cache.usedFallback } : {}),
+    });
+  }
+
+  const configuredExtra = remainingBuiltins.filter((p) => p.configured);
+  const unconfigured = remainingBuiltins.filter((p) => !p.configured);
+  return [...results, ...configuredExtra, ...unconfigured];
+}
+
+export function resolveProviderSecretForDiscovery(
+  dataDirectory: string,
+  scopeKey: string,
+  isCustom = false,
+): {
+  providerId: string;
+  apiKey: string;
+  baseUrl: string;
+  apiMode: HermesApiMode;
+  headers?: Record<string, string>;
+  allowUnauthorized?: boolean;
+} {
+  const dotEnv = loadHermesDotEnv(dataDirectory);
+  const { doc } = resolveWritableYamlPath(dataDirectory);
+
+  let entry: Record<string, unknown> | undefined;
+  if (!isCustom) {
+    entry = asRecord(asRecord(doc.providers)?.[scopeKey]);
+  }
+  if (!entry && Array.isArray(doc.custom_providers)) {
+    entry = doc.custom_providers.map(asRecord).find((item) => item && asString(item.name) === scopeKey);
+  }
+
+  const providerId = normalizeProviderId(entry ? asString(entry.provider) || scopeKey : scopeKey) || 'custom';
+  const preset = getHermesProvider(providerId);
+  const { secret } = resolveKeyEnvForProvider(scopeKey, providerId, entry, dotEnv, isCustom);
+  const envBase = preset?.baseUrlEnvVar ? getEnvPreferDotEnv(preset.baseUrlEnvVar, dotEnv) : '';
+  const rawYamlUrl = entry ? expandEnvRefs(asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api), dotEnv) : '';
+  const baseUrl = rawYamlUrl || envBase || preset?.defaultBaseUrl || '';
+  const apiMode: HermesApiMode =
+    (entry ? canonicalApiMode(asString(entry.api_mode ?? entry.apiMode)) : undefined) ||
+    detectApiModeForUrl(baseUrl) ||
+    preset?.apiMode ||
+    'chat_completions';
+
+  const mergedHeaders = {
+    ...(preset?.defaultHeaders || {}),
+    ...(entry ? pickStringRecord(entry.extra_headers ?? entry.extraHeaders) || {} : {}),
+  };
+  const allowUnauthorized = Boolean(entry && (entry.allow_unauthorized === true || entry.allowUnauthorized === true));
+
+  return {
+    providerId,
+    apiKey: secret,
+    baseUrl,
+    apiMode,
+    ...(Object.keys(mergedHeaders).length ? { headers: mergedHeaders } : {}),
+    ...(allowUnauthorized ? { allowUnauthorized: true } : {}),
+  };
+}
+
+function locateOrCreateProviderEntry(
+  doc: Record<string, unknown>,
+  scopeKey: string,
+  isCustom: boolean,
+  dotEnv: Record<string, string>,
+): { entry: Record<string, unknown>; isNew: boolean } {
+  if (isCustom) {
+    if (!Array.isArray(doc.custom_providers)) doc.custom_providers = [];
+    const list = doc.custom_providers as Record<string, unknown>[];
+    const found = list.find((item) => item && typeof item === 'object' && asString(item.name) === scopeKey);
+    if (found) return { entry: found, isNew: false };
+    const created: Record<string, unknown> = {
+      name: scopeKey,
+      provider: 'custom',
+      base_url: '',
+      api_mode: 'chat_completions',
+      key_env: customKeyEnvName(scopeKey),
+      models: {},
+    };
+    list.push(created);
+    return { entry: created, isNew: true };
+  }
+
+  if (!asRecord(doc.providers)) doc.providers = {};
+  const providersMap = doc.providers as Record<string, Record<string, unknown>>;
+  if (asRecord(providersMap[scopeKey])) {
+    return { entry: providersMap[scopeKey], isNew: false };
+  }
+
+  const providerId = normalizeProviderId(scopeKey) || 'custom';
+  const preset = getHermesProvider(providerId);
+  const { keyEnv } = resolveKeyEnvForProvider(scopeKey, providerId, undefined, dotEnv, false);
+  const created: Record<string, unknown> = {
+    name: preset?.name || scopeKey,
+    ...(providerId !== scopeKey ? { provider: providerId } : {}),
+    ...(preset?.defaultBaseUrl ? { base_url: preset.defaultBaseUrl } : {}),
+    api_mode: preset?.apiMode || 'chat_completions',
+    key_env: keyEnv,
+    models: {},
+  };
+  providersMap[scopeKey] = created;
+  return { entry: created, isNew: true };
+}
+
+function isProbablyMaskedInput(candidate: string, currentSecret: string): boolean {
+  if (!candidate) return false;
+  if (currentSecret && candidate === maskSecret(currentSecret)) return true;
+  return /^\*{4,}$/.test(candidate);
+}
+
+export interface SaveCredentialsInput {
+  scopeKey: string;
+  providerId?: string;
+  isCustom?: boolean;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  baseUrl?: string;
+  displayName?: string;
+  apiMode?: HermesApiMode;
+}
+
+export function saveProviderCredentials(dataDirectory: string, input: SaveCredentialsInput): ProviderUiState | undefined {
+  const scopeKey = asString(input.scopeKey);
+  if (!scopeKey) throw new Error('Provider scopeKey is required.');
+  const dotEnv = loadHermesDotEnv(dataDirectory);
+  const { yamlPath, doc, header } = resolveWritableYamlPath(dataDirectory);
+
+  const isCustom =
+    input.isCustom !== undefined
+      ? Boolean(input.isCustom)
+      : !asRecord(asRecord(doc.providers)?.[scopeKey]) &&
+        Array.isArray(doc.custom_providers) &&
+        doc.custom_providers.some((item) => asString(asRecord(item)?.name) === scopeKey);
+  const { entry } = locateOrCreateProviderEntry(doc, scopeKey, isCustom, dotEnv);
+
+  const providerId = normalizeProviderId(input.providerId || asString(entry.provider) || scopeKey) || 'custom';
+  const preset = getHermesProvider(providerId);
+  const { keyEnv, secret: existingSecret } = resolveKeyEnvForProvider(scopeKey, providerId, entry, dotEnv, isCustom);
+
+  const envUpdates: Record<string, string | null> = {};
+  if (input.clearApiKey) {
+    envUpdates[keyEnv] = null;
+    for (const candidateEnv of preset?.apiKeyEnvVars || []) {
+      envUpdates[candidateEnv] = null;
+    }
+    delete entry.api_key;
+    delete entry.apiKey;
+  } else if (typeof input.apiKey === 'string') {
+    const trimmedKey = input.apiKey.trim();
+    if (trimmedKey && !isProbablyMaskedInput(trimmedKey, existingSecret)) {
+      if (!hasUsableSecret(trimmedKey)) {
+        throw new Error('请输入有效的 API Key（不能为占位符或过短字符串）。');
+      }
+      envUpdates[keyEnv] = trimmedKey;
+      entry.key_env = keyEnv;
+      delete entry.api_key;
+      delete entry.apiKey;
+    }
+  }
+
+  if (input.displayName?.trim()) {
+    entry.name = input.displayName.trim();
+  }
+  if (input.apiMode) {
+    entry.api_mode = input.apiMode;
+  }
+
+  if (input.baseUrl !== undefined) {
+    const cleanUrl = input.baseUrl.trim().replace(/\/+$/, '');
+    if (cleanUrl) {
+      let parsed: URL;
+      try {
+        parsed = new URL(cleanUrl);
+      } catch {
+        throw new Error(`Base URL 格式无效: ${cleanUrl}`);
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Base URL 仅支持 http 或 https 协议。');
+      }
+    }
+
+    const rawYamlUrl = asString(entry.base_url);
+    const envMatch = rawYamlUrl.match(/^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/);
+    if (envMatch) {
+      const envVar = envMatch[1];
+      if (cleanUrl) {
+        envUpdates[envVar] = cleanUrl;
+      } else {
+        envUpdates[envVar] = null;
+        if (preset?.defaultBaseUrl) entry.base_url = preset.defaultBaseUrl;
+        else delete entry.base_url;
+      }
+    } else {
+      if (preset?.baseUrlEnvVar) {
+        if (cleanUrl && cleanUrl.toLowerCase() !== preset.defaultBaseUrl.replace(/\/+$/, '').toLowerCase()) {
+          envUpdates[preset.baseUrlEnvVar] = cleanUrl;
+        } else {
+          envUpdates[preset.baseUrlEnvVar] = null;
+        }
+      }
+      if (cleanUrl) {
+        entry.base_url = cleanUrl;
+      } else if (preset?.defaultBaseUrl) {
+        entry.base_url = preset.defaultBaseUrl;
+      } else {
+        delete entry.base_url;
+      }
+    }
+  }
+
+  if (Object.keys(envUpdates).length > 0) {
+    upsertDotEnvVars(dataDirectory, envUpdates);
+  }
+
+  // If clearing credentials on an unconfigured provider with no models, clean up empty stub.
+  const modelsCount = Object.keys(
+    normalizeModelsObject(entry.models, asString(entry.model ?? entry.default_model ?? entry.defaultModel) || undefined),
+  ).length;
+  const updatedDotEnv = loadHermesDotEnv(dataDirectory);
+  const { secret: nextSecret } = resolveKeyEnvForProvider(scopeKey, providerId, entry, updatedDotEnv, isCustom);
+  const nextBase = expandEnvRefs(asString(entry.base_url), updatedDotEnv);
+  const isOverridden = Boolean(
+    preset?.defaultBaseUrl && nextBase && nextBase.replace(/\/+$/, '').toLowerCase() !== preset.defaultBaseUrl.replace(/\/+$/, '').toLowerCase(),
+  );
+  if (!isCustom && modelsCount === 0 && !nextSecret && !isOverridden && doc.providers && typeof doc.providers === 'object') {
+    delete (doc.providers as Record<string, unknown>)[scopeKey];
+  }
+
+  writeYamlDoc(yamlPath, doc, header);
+  return listProviderStates(dataDirectory).find((p) => p.scopeKey === scopeKey && p.isCustom === isCustom);
+}
+
+export interface SaveCustomProviderInput {
+  name: string;
+  baseUrl: string;
+  apiKey?: string;
+  apiMode?: HermesApiMode;
+  previousName?: string;
+}
+
+export function saveCustomProvider(dataDirectory: string, input: SaveCustomProviderInput): ProviderUiState {
+  const name = asString(input.name);
+  const baseUrl = asString(input.baseUrl).replace(/\/+$/, '');
+  if (!name) throw new Error('请输入自定义节点名称。');
+  if (!baseUrl) throw new Error('请输入接口 Base URL。');
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new Error(`Base URL 格式无效: ${baseUrl}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Base URL 仅支持 http 或 https。');
+  }
+
+  const dotEnv = loadHermesDotEnv(dataDirectory);
+  const { yamlPath, doc, header } = resolveWritableYamlPath(dataDirectory);
+  if (!Array.isArray(doc.custom_providers)) doc.custom_providers = [];
+  const list = doc.custom_providers as Record<string, unknown>[];
+
+  const lookupName = asString(input.previousName) || name;
+  let existing = list.find((item) => item && typeof item === 'object' && asString(item.name) === lookupName);
+  if (!existing) {
+    const conflicts = list.some((item) => item && typeof item === 'object' && asString(item.name) === name);
+    if (conflicts) throw new Error(`已存在同名自定义节点 "${name}"。`);
+    const builtInCollision =
+      Boolean(asRecord(doc.providers)?.[name]) || HERMES_PROVIDERS.some((p) => p.id !== 'custom' && p.id === name);
+    if (builtInCollision) throw new Error(`节点名称 "${name}" 与内置提供方标识冲突，请换用其他名称。`);
+    existing = { name, base_url: baseUrl, api_mode: input.apiMode || detectApiModeForUrl(baseUrl) || 'chat_completions', models: {} };
+    list.push(existing);
+  } else {
+    existing.name = name;
+    existing.base_url = baseUrl;
+    if (input.apiMode) existing.api_mode = input.apiMode;
+  }
+
+  const keyEnv = asString(existing.key_env) || customKeyEnvName(name);
+  existing.key_env = keyEnv;
+  if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
+    const existingVal = getEnvPreferDotEnv(keyEnv, dotEnv);
+    if (!isProbablyMaskedInput(input.apiKey.trim(), existingVal)) {
+      if (!hasUsableSecret(input.apiKey.trim())) {
+        throw new Error('请输入有效的 API Key。');
+      }
+      upsertDotEnvVars(dataDirectory, { [keyEnv]: input.apiKey.trim() });
+    }
+  }
+
+  writeYamlDoc(yamlPath, doc, header);
+  const state = listProviderStates(dataDirectory).find((p) => p.scopeKey === name && p.isCustom);
+  if (!state) throw new Error('保存自定义节点失败。');
+  return state;
+}
+
+export function deleteCustomProvider(dataDirectory: string, scopeKey: string): void {
+  const targetName = asString(scopeKey);
+  if (!targetName) return;
+  const { yamlPath, doc, header } = resolveWritableYamlPath(dataDirectory);
+  if (!Array.isArray(doc.custom_providers)) return;
+  const idx = doc.custom_providers.findIndex((item) => asString(asRecord(item)?.name) === targetName);
+  if (idx < 0) return;
+  const removed = asRecord(doc.custom_providers[idx]);
+  doc.custom_providers.splice(idx, 1);
+  writeYamlDoc(yamlPath, doc, header);
+  const keyEnv = asString(removed?.key_env);
+  if (keyEnv && keyEnv.startsWith('HERMES_CUSTOM_')) {
+    const stillReferenced =
+      Object.values(asRecord(doc.providers) || {}).some(
+        (raw) => asString(asRecord(raw)?.key_env ?? asRecord(raw)?.api_key_env) === keyEnv,
+      ) ||
+      doc.custom_providers.some((raw) => asString(asRecord(raw)?.key_env ?? asRecord(raw)?.api_key_env) === keyEnv);
+    if (!stillReferenced) {
+      upsertDotEnvVars(dataDirectory, { [keyEnv]: null });
+    }
+  }
+}
+
+export interface ToggleModelInput {
+  scopeKey: string;
+  modelId: string;
+  enabled: boolean;
+  isCustom?: boolean;
+  displayName?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  supportsThinking?: boolean;
+  supportsVision?: boolean;
+  thinkingLevels?: ThinkingLevelKey[];
+}
+
+export function toggleProviderModel(dataDirectory: string, input: ToggleModelInput): ProviderUiState | undefined {
+  const scopeKey = asString(input.scopeKey);
+  const modelId = asString(input.modelId);
+  if (!scopeKey || !modelId) throw new Error('scopeKey 和 modelId 不能为空。');
+
+  const dotEnv = loadHermesDotEnv(dataDirectory);
+  const { yamlPath, doc, header } = resolveWritableYamlPath(dataDirectory);
+  const isCustom =
+    input.isCustom !== undefined
+      ? Boolean(input.isCustom)
+      : !asRecord(asRecord(doc.providers)?.[scopeKey]) &&
+        Array.isArray(doc.custom_providers) &&
+        doc.custom_providers.some((item) => asString(asRecord(item)?.name) === scopeKey);
+  const { entry } = locateOrCreateProviderEntry(doc, scopeKey, isCustom, dotEnv);
+
+  const modelsMap = normalizeModelsObject(
+    entry.models,
+    asString(entry.model ?? entry.default_model ?? entry.defaultModel) || undefined,
+  );
+  delete entry.model;
+  delete entry.default_model;
+  delete entry.defaultModel;
+
+  const providerId = normalizeProviderId(asString(entry.provider) || scopeKey) || 'custom';
+  const preset = getHermesProvider(providerId);
+  const effectiveUrl = expandEnvRefs(asString(entry.base_url), dotEnv) || preset?.defaultBaseUrl || '';
+  const apiMode: HermesApiMode =
+    canonicalApiMode(asString(entry.api_mode ?? entry.apiMode)) ||
+    detectApiModeForUrl(effectiveUrl) ||
+    preset?.apiMode ||
+    'chat_completions';
+  const apiFormat = apiModeToFormat(apiMode);
+
+  if (!input.enabled) {
+    delete modelsMap[modelId];
+    entry.models = modelsMap;
+    writeYamlDoc(yamlPath, doc, header);
+    return listProviderStates(dataDirectory).find((p) => p.scopeKey === scopeKey && p.isCustom === isCustom);
+  }
+
+  const existingMeta = modelsMap[modelId] || {};
+  const meta: Record<string, unknown> = { ...existingMeta };
+  delete meta.enabled;
+
+  if (input.displayName?.trim()) meta.display_name = input.displayName.trim();
+  if (input.contextWindow && Number.isInteger(input.contextWindow) && input.contextWindow > 0) {
+    meta.context_length = input.contextWindow;
+  }
+  if (input.maxOutputTokens && Number.isInteger(input.maxOutputTokens) && input.maxOutputTokens > 0) {
+    meta.max_output_tokens = input.maxOutputTokens;
+  }
+  const vision = input.supportsVision ?? isVisionModelCandidate(modelId, apiFormat);
+  if (vision) meta.supports_vision = true;
+
+  if (input.thinkingLevels && input.thinkingLevels.length > 0) {
+    meta.thinking_levels = THINKING_LEVEL_ORDER.filter((l) => input.thinkingLevels!.includes(l));
+    meta.supports_thinking = true;
+  } else if (meta.thinking_levels === undefined && meta.reasoning_effort === undefined) {
+    // Option A default: discovered/selected thinking models auto-enable 4-level native submenu.
+    const shouldThink = input.supportsThinking ?? isThinkingModelCandidate(modelId, apiFormat);
+    if (shouldThink) {
+      meta.thinking_levels = [...DEFAULT_THINKING_LEVELS];
+      meta.supports_thinking = true;
+    }
+  }
+
+  modelsMap[modelId] = meta;
+  entry.models = modelsMap;
+  writeYamlDoc(yamlPath, doc, header);
+  return listProviderStates(dataDirectory).find((p) => p.scopeKey === scopeKey && p.isCustom === isCustom);
+}
+
+export interface UpdateModelThinkingInput {
+  scopeKey: string;
+  modelKey: string;
+  isCustom?: boolean;
+  thinkingMode?: LogicalThinkingMode;
+  thinkingLevels?: ThinkingLevelKey[];
+  fixedEffort?: ThinkingLevelKey;
+  displayName?: string;
+}
+
+export function updateModelConfig(dataDirectory: string, input: UpdateModelThinkingInput): ProviderUiState | undefined {
+  const scopeKey = asString(input.scopeKey);
+  const modelKey = asString(input.modelKey);
+  if (!scopeKey || !modelKey) throw new Error('scopeKey 和 modelKey 不能为空。');
+
+  const { yamlPath, doc, header } = resolveWritableYamlPath(dataDirectory);
+  const providersMap = asRecord(doc.providers);
+  const customList = Array.isArray(doc.custom_providers) ? doc.custom_providers.map(asRecord) : [];
+  let entry: Record<string, unknown> | undefined;
+  let resolvedIsCustom = false;
+  if (input.isCustom === true) {
+    entry = customList.find((item) => item && asString(item.name) === scopeKey);
+    resolvedIsCustom = true;
+  } else if (input.isCustom === false) {
+    entry = providersMap ? asRecord(providersMap[scopeKey]) : undefined;
+    resolvedIsCustom = false;
+  } else {
+    entry = providersMap ? asRecord(providersMap[scopeKey]) : undefined;
+    if (entry) {
+      resolvedIsCustom = false;
+    } else {
+      entry = customList.find((item) => item && asString(item.name) === scopeKey);
+      resolvedIsCustom = true;
+    }
+  }
+  if (!entry) {
+    throw new Error(`未找到提供方配置: ${scopeKey}`);
+  }
+
+  const modelsMap = normalizeModelsObject(
+    entry.models,
+    asString(entry.model ?? entry.default_model ?? entry.defaultModel) || undefined,
+  );
+  delete entry.model;
+  delete entry.default_model;
+  delete entry.defaultModel;
+  const meta: Record<string, unknown> = { ...(modelsMap[modelKey] || {}) };
+  if (!Object.prototype.hasOwnProperty.call(modelsMap, modelKey)) {
+    throw new Error(`未找到模型配置: ${scopeKey}/${modelKey}`);
+  }
+
+  if (input.displayName !== undefined) {
+    const cleanLabel = stripTrailingThinkingSuffix(input.displayName.trim());
+    delete meta.displayName;
+    if (cleanLabel) meta.display_name = cleanLabel;
+    else delete meta.display_name;
+  }
+
+  if (input.thinkingMode !== undefined) {
+    delete meta.reasoning_effort;
+    delete meta.reasoningEffort;
+    delete meta.thinking_levels;
+    delete meta.thinkingLevels;
+    delete meta.supports_thinking;
+    delete meta.supportsThinking;
+
+    if (input.thinkingMode === 'off') {
+      meta.thinking_levels = 'off';
+      meta.supports_thinking = false;
+    } else if (input.thinkingMode === 'fixed') {
+      const chosen =
+        input.fixedEffort && Object.prototype.hasOwnProperty.call(NATIVE_THINKING_LEVEL_VALUE, input.fixedEffort)
+          ? input.fixedEffort
+          : 'high';
+      meta.thinking_levels = [chosen];
+      meta.supports_thinking = true;
+    } else {
+      const requested = (input.thinkingLevels || []).filter((lvl) =>
+        Object.prototype.hasOwnProperty.call(NATIVE_THINKING_LEVEL_VALUE, lvl),
+      );
+      const ordered = THINKING_LEVEL_ORDER.filter((lvl) => requested.includes(lvl));
+      meta.thinking_levels = ordered.length >= 2 ? ordered : [...DEFAULT_THINKING_LEVELS];
+      meta.supports_thinking = true;
+    }
+  }
+
+  modelsMap[modelKey] = meta;
+  entry.models = modelsMap;
+  writeYamlDoc(yamlPath, doc, header);
+  return listProviderStates(dataDirectory).find((p) => p.scopeKey === scopeKey && p.isCustom === resolvedIsCustom);
+}
+
+export function getYamlAndEnvSummary(dataDirectory: string) {
+  const snap = loadHermesModels(dataDirectory);
+  return {
+    yamlPath: snap.yamlPath,
+    envPath: snap.envPath,
+    yamlExists: snap.yamlExists,
+    envExists: snap.envExists,
+    warnings: snap.warnings,
+    models: snap.redactedModels,
+  };
+}

@@ -1,0 +1,23 @@
+{
+  "name": "antigravity-theme-patch",
+  "minNodeVersion": "22.0.0",
+  "fullMetricsNodeVersion": "22.13.0",
+  "files": {
+    "daemon.mjs": {
+      "sha256": "38efbf713e4efb7446400a3a242b232bc6048037365a842ded876fcc6fe164da",
+      "bytes": 84966
+    },
+    "runtime.js": {
+      "sha256": "481e0b8db0eea7334cdfcc1c8cb5a6ca999d5637d0b549150fa1414b713a19ba",
+      "bytes": 122208
+    },
+    "theme.css": {
+      "sha256": "b389abf265eeef7318f7ae625eb22be8670a288eac471e1c2a86a572e18a9adf",
+      "bytes": 146395
+    },
+    "i18n.json": {
+      "sha256": "14fc779768e43d6e4c7c1c4c67599c7dbe36539018951d43e1dc33fc742e39ee",
+      "bytes": 56604
+    }
+  }
+}
