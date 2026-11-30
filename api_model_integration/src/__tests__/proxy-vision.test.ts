@@ -214,7 +214,11 @@ describe('images through the desktop HTTP proxy', () => {
             embedded,
             embedded,
             remote,
-            { type: 'text', text: 'Describe the difference' },
+            {
+              type: 'text',
+              text: 'Describe the difference',
+              ...(format === 'anthropic' ? { cache_control: { type: 'ephemeral' } } : {}),
+            },
           ],
         },
       ]);

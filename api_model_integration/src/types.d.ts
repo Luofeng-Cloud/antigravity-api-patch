@@ -236,6 +236,19 @@ declare module 'electron' {
   }
 
   export interface WebContentsType {
+    id?: number;
+    getURL?(): string;
+    getType?(): string;
+    isDestroyed?(): boolean;
+    session?: {
+      getStoragePath?(): string | null;
+      storagePath?: string | null;
+    };
+    executeJavaScriptInIsolatedWorld?(
+      worldId: number,
+      scripts: Array<{ code: string; url?: string }>,
+      userGesture?: boolean,
+    ): Promise<unknown>;
     send(channel: string, ...args: unknown[]): void;
     openDevTools(options?: Record<string, unknown>): void;
     closeDevTools(): void;

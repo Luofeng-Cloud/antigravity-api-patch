@@ -43,14 +43,22 @@ describe.each(['openai', 'anthropic'] as const)('%s tool-result image translatio
     format === 'openai'
       ? mapGeminiToOpenAI({ contents }, 'deepseek-flash')
       : mapGeminiToAnthropic({ contents }, 'deepseek-flash');
-  const expectedInline = () =>
+  const expectedInline = (cached = false) =>
     format === 'openai'
       ? { type: 'image_url', image_url: { url: `data:image/png;base64,${PNG}` } }
-      : { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG } };
-  const expectedUrl = () =>
+      : {
+          type: 'image',
+          source: { type: 'base64', media_type: 'image/png', data: PNG },
+          ...(cached ? { cache_control: { type: 'ephemeral' } } : {}),
+        };
+  const expectedUrl = (cached = false) =>
     format === 'openai'
       ? { type: 'image_url', image_url: { url: imageUrl } }
-      : { type: 'image', source: { type: 'url', url: imageUrl } };
+      : {
+          type: 'image',
+          source: { type: 'url', url: imageUrl },
+          ...(cached ? { cache_control: { type: 'ephemeral' } } : {}),
+        };
 
   /** Collect the image blocks from a translated request, in order. */
   const imagesOf = (messages: { content: unknown }[]) =>
@@ -60,12 +68,12 @@ describe.each(['openai', 'anthropic'] as const)('%s tool-result image translatio
 
   it('forwards an inline image nested in a function response as a native image', () => {
     const contents = toolResultTurn([{ inlineData: { mimeType: 'image/png', data: PNG } }]);
-    expect(imagesOf(translate(contents).messages)).toEqual([expectedInline()]);
+    expect(imagesOf(translate(contents).messages)).toEqual([expectedInline(true)]);
   });
 
   it('forwards a file-data image nested in a function response as a native image', () => {
     const contents = toolResultTurn([{ fileData: { mimeType: 'image/png', fileUri: imageUrl } }]);
-    expect(imagesOf(translate(contents).messages)).toEqual([expectedUrl()]);
+    expect(imagesOf(translate(contents).messages)).toEqual([expectedUrl(true)]);
   });
 
   it('keeps the tool response text next to the image it produced', () => {
@@ -82,7 +90,7 @@ describe.each(['openai', 'anthropic'] as const)('%s tool-result image translatio
       { inlineData: { mimeType: 'image/png', data: PNG } },
       { fileData: { mimeType: 'image/png', fileUri: imageUrl } },
     ]);
-    expect(imagesOf(translate(contents).messages)).toEqual([expectedInline(), expectedUrl()]);
+    expect(imagesOf(translate(contents).messages)).toEqual([expectedInline(), expectedUrl(true)]);
   });
 
   it('rejects unsupported nested image formats instead of dropping them', () => {

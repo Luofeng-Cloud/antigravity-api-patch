@@ -39,6 +39,7 @@ import {
 import { activeStreamContexts, modelReasoningContent, modelToolCallIds, stateTimestamps } from './shared';
 import { collectToolSchemas } from './translators/utils';
 import { forceThoughtSignatureSentinel } from './translators/google';
+import { stripAnthropicCacheControl } from './translators/anthropic';
 import { collectArtifactContext } from './artifactMetadata';
 import { omitUnsupportedToolImages } from './translators/images';
 import { detectModelCapabilities } from './modelUtils';
@@ -473,6 +474,9 @@ export async function runCustomModelRequest(
   // One-shot recovery: once the upstream rejects replayed thought signatures,
   // every later attempt for this request sends the skip-sentinel form instead.
   let forceSignatureSentinel = false;
+  // One-shot recovery: once an Anthropic-compatible gateway rejects prompt
+  // caching breakpoints (`cache_control` / array `system`), strip them for retries.
+  let disableAnthropicCacheControl = false;
   const diagnostic = beginDiagnosticRequest({
     model: primary.name,
     provider: primary.provider,
@@ -619,6 +623,7 @@ export async function runCustomModelRequest(
             throw new UpstreamError(`Invalid model configuration: ${(error as Error).message}`, 400, false, 0, false);
           }
           if (forceSignatureSentinel && format === 'google') forceThoughtSignatureSentinel(payload);
+          if (disableAnthropicCacheControl && format === 'anthropic') stripAnthropicCacheControl(payload);
 
           const sendUpstreamRequest = async (
             reqPayload: Record<string, unknown>,
@@ -685,7 +690,29 @@ export async function runCustomModelRequest(
                   `[Proxy] Upstream rejected replayed thought signatures for custom model ${model.name}; retrying once with the skip sentinel`,
                 );
                 upstreamRes.destroy();
-                return { retrySignature: true as const, retryReasoning: false as const };
+                return {
+                  retrySignature: true as const,
+                  retryReasoning: false as const,
+                  retryCacheControl: false as const,
+                };
+              }
+              if (
+                (statusCode === 400 || statusCode === 422) &&
+                !disableAnthropicCacheControl &&
+                format === 'anthropic' &&
+                /cache_control|ephemeral|system\b[^\n]{0,80}\bstring/i.test(errorBody) &&
+                stripAnthropicCacheControl(reqPayload)
+              ) {
+                disableAnthropicCacheControl = true;
+                log.warn(
+                  `[Proxy] Upstream rejected Anthropic cache_control for custom model ${model.name}; retrying once without prompt caching breakpoints`,
+                );
+                upstreamRes.destroy();
+                return {
+                  retrySignature: false as const,
+                  retryReasoning: false as const,
+                  retryCacheControl: true as const,
+                };
               }
               if (
                 (statusCode === 400 || statusCode === 422) &&
@@ -705,7 +732,11 @@ export async function runCustomModelRequest(
                     `[Proxy] Upstream rejected adaptive reasoning for ${model.name}; retrying without reasoning parameter`,
                   );
                   upstreamRes.destroy();
-                  return { retrySignature: false as const, retryReasoning: true as const };
+                  return {
+                    retrySignature: false as const,
+                    retryReasoning: true as const,
+                    retryCacheControl: false as const,
+                  };
                 }
                 const currentSent =
                   (reasoningOverride !== undefined ? reasoningOverride : undefined) ??
@@ -739,7 +770,11 @@ export async function runCustomModelRequest(
                     );
                   }
                   upstreamRes.destroy();
-                  return { retrySignature: false as const, retryReasoning: true as const };
+                  return {
+                    retrySignature: false as const,
+                    retryReasoning: true as const,
+                    retryCacheControl: false as const,
+                  };
                 } else if (model.thinkingBudget !== undefined) {
                   reasoningDowngradeRetries += 1;
                   reasoningOverride = null;
@@ -751,7 +786,11 @@ export async function runCustomModelRequest(
                     `[Proxy] Upstream rejected thinkingBudget for ${model.name}; retrying without reasoning parameter`,
                   );
                   upstreamRes.destroy();
-                  return { retrySignature: false as const, retryReasoning: true as const };
+                  return {
+                    retrySignature: false as const,
+                    retryReasoning: true as const,
+                    retryCacheControl: false as const,
+                  };
                 }
               }
               try {
@@ -790,11 +829,16 @@ export async function runCustomModelRequest(
               clearTimeout(totalTimer);
               totalTimer = undefined;
             }
-            return { retrySignature: false as const, retryReasoning: false as const, upstream: upstreamRes };
+            return {
+              retrySignature: false as const,
+              retryReasoning: false as const,
+              retryCacheControl: false as const,
+              upstream: upstreamRes,
+            };
           };
 
           const firstResult = await sendUpstreamRequest(payload, attempt > 0);
-          if (firstResult.retrySignature || firstResult.retryReasoning) {
+          if (firstResult.retrySignature || firstResult.retryReasoning || firstResult.retryCacheControl) {
             attempt -= 1;
             continue;
           }

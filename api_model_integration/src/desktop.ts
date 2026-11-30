@@ -1,5 +1,6 @@
 /** Custom-model integration installed alongside the current vendor desktop runtime. */
 import { app, dialog, session } from 'electron';
+import { installBrowserTranslate } from './browserTranslate';
 import { registerCustomModelHandlers } from './customIpc';
 import { getProxyPort, setLanguageServerPortResolver, stopProxy } from './proxy';
 
@@ -14,6 +15,7 @@ export function install(getLanguageServerPort: () => number): void {
   }
   setLanguageServerPortResolver(getLanguageServerPort);
   registerCustomModelHandlers();
+  installBrowserTranslate();
 
   // Registered before the vendor's ready callback, without replacing its startup,
   // updater, WSL integration, certificate policy, or window configuration.

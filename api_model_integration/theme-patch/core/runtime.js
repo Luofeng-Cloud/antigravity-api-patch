@@ -2071,12 +2071,48 @@
   window.__ag_i18n_dict = DICT;
 
   const RE_MODEL_BTN_TOOLTIP = /^(?:选择模型|SelectModel)(?:(?:Ctrl|Cmd|⌘|Meta)\+\/)?$/i;
+  function isExpandedSidebarButtonTrigger(el) {
+    if (!el || el.nodeType !== 1 || !el.matches) return false;
+    if (!el.matches('.agy-button[data-tooltip-id]')) return false;
+    if (!el.closest || !el.closest('.bg-sidebar')) return false;
+    if (!((el.textContent || '').trim())) return false;
+    const rect = el.getBoundingClientRect();
+    return !!(rect && rect.width >= 120);
+  }
+  function findTooltipTriggerById(ttId) {
+    if (!ttId) return null;
+    try {
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(ttId)
+        : ttId.replace(/["\\]/g, '\\$&');
+      return document.querySelector('[aria-describedby="' + escaped + '"]');
+    } catch (e) {
+      return null;
+    }
+  }
+  function shouldHideTooltip(tt) {
+    const compact = (tt.textContent || '').replace(/\s+/g, '');
+    if (RE_MODEL_BTN_TOOLTIP.test(compact)) return true;
+    const described = findTooltipTriggerById(tt.id);
+    if (described) {
+      return isExpandedSidebarButtonTrigger(described);
+    }
+    try {
+      const active = document.querySelector(
+        '.bg-sidebar .agy-button[data-tooltip-id]:hover, .bg-sidebar .agy-button[data-tooltip-id]:focus-visible'
+      );
+      if (active && isExpandedSidebarButtonTrigger(active)) {
+        const side = tt.parentElement && tt.parentElement.getAttribute ? tt.parentElement.getAttribute('data-side') : '';
+        if (!side || side === 'right') return true;
+      }
+    } catch (e) {}
+    return false;
+  }
   function tagModelSelectorTooltip(el) {
     if (!el || el.nodeType !== 1) return;
     const tt = el.getAttribute && el.getAttribute('role') === 'tooltip' ? el : el.closest ? el.closest('[role="tooltip"]') : null;
     if (!tt) return;
-    const compact = (tt.textContent || '').replace(/\s+/g, '');
-    if (RE_MODEL_BTN_TOOLTIP.test(compact)) {
+    if (shouldHideTooltip(tt)) {
       if (tt.getAttribute('data-ag-hide-tooltip') !== '1') {
         tt.setAttribute('data-ag-hide-tooltip', '1');
       }
@@ -2107,7 +2143,7 @@
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ['title', 'aria-label', 'placeholder']
+    attributeFilter: ['title', 'aria-label', 'placeholder', 'aria-describedby']
   };
 
   if (MODULES.i18n) {
@@ -2835,6 +2871,19 @@
     }
 
     function handleTooltipMutation(m) {
+      if (m.type === 'attributes') {
+        if (m.attributeName === 'aria-describedby' && m.target && m.target.nodeType === 1) {
+          const ttId = m.target.getAttribute('aria-describedby');
+          const ttEl = ttId ? document.getElementById(ttId) : null;
+          if (ttEl) {
+            tagModelSelectorTooltip(ttEl);
+          } else if (document.body) {
+            const list = document.querySelectorAll('[role="tooltip"]');
+            for (let k = 0; k < list.length; k++) tagModelSelectorTooltip(list[k]);
+          }
+        }
+        return;
+      }
       if (m.type === 'characterData') {
         if (m.target && m.target.parentElement) tagModelSelectorTooltip(m.target.parentElement);
         return;
@@ -2870,6 +2919,7 @@
             dirtyRoots.add(t);
           }
         } else if (m.type === 'attributes') {
+          if (m.attributeName === 'aria-describedby') continue;
           const el = m.target;
           if (el && el.nodeType === 1 && canTranslateElementAttrs(el, batchSafeSet)) {
             try {

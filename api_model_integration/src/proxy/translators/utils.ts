@@ -3,6 +3,7 @@
  * Extracted from proxy.js to avoid duplication across translator modules.
  */
 
+import { createHash } from 'crypto';
 import * as path from 'path';
 import log from 'electron-log';
 
@@ -587,4 +588,49 @@ export function formatTranslatedResponse(translatedInfo: TranslatedCallInfo, res
   }
 
   return typeof responseData === 'string' ? responseData : JSON.stringify(responseData);
+}
+
+// ─── Deterministic Tool Call ID ────────────────────────────────────────────
+
+function stableSerialize(value: unknown, depth = 0): string {
+  if (depth > 32) return '"[depth]"';
+  if (value === null || value === undefined) return 'null';
+  if (typeof value === 'boolean' || typeof value === 'number') return JSON.stringify(value);
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => stableSerialize(entry, depth + 1)).join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${stableSerialize(record[key], depth + 1)}`).join(',')}}`;
+  }
+  return JSON.stringify(String(value));
+}
+
+/**
+ * Derive a deterministic, prompt-cache-safe tool call ID for historical
+ * Gemini functionCall parts that omit `id` (e.g. replayed from built-in models).
+ * Output format `call_<16-hex>` satisfies both OpenAI (<=40 chars) and
+ * Anthropic (`^[a-zA-Z0-9_-]+$`) constraints.
+ */
+export function deriveDeterministicToolCallId(
+  turnIndex: number,
+  callIndex: number,
+  name: string,
+  args: unknown,
+): string {
+  let serializedArgs: string;
+  try {
+    serializedArgs = stableSerialize(args ?? {});
+  } catch {
+    serializedArgs = '"{}"';
+  }
+  const digest = createHash('sha256')
+    .update(`${turnIndex}:${callIndex}:${name}:${serializedArgs}`)
+    .digest('hex')
+    .slice(0, 16);
+  return `call_${digest}`;
 }

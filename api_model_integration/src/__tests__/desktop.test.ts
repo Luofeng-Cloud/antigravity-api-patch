@@ -18,6 +18,7 @@ async function fixture(
   const events = new Map<string, (...args: unknown[]) => void>();
   let intercept: (details: { url: string }, callback: ReturnType<typeof vi.fn>) => void;
   const register = vi.fn();
+  const installBrowserTranslate = vi.fn();
   const stop = vi.fn().mockResolvedValue(undefined);
   const setLanguageServerPortResolver = vi.fn();
   const showErrorBox = vi.fn();
@@ -32,6 +33,7 @@ async function fixture(
       session: { defaultSession: { webRequest: { onBeforeRequest: (fn) => (intercept = fn) } } },
       dialog: { showErrorBox },
     },
+    './browserTranslate': { installBrowserTranslate },
     './customIpc': { registerCustomModelHandlers: register },
     './proxy': { getProxyPort: () => proxyPort, stopProxy: stop, setLanguageServerPortResolver },
   };
@@ -42,6 +44,7 @@ async function fixture(
   return {
     events,
     register,
+    installBrowserTranslate,
     stop,
     setLanguageServerPortResolver,
     showErrorBox,
@@ -60,6 +63,7 @@ describe('additive desktop integration', () => {
   it('registers only once, redirects local model lists and leaves generation to the LS', async () => {
     const f = await fixture();
     expect(f.register).toHaveBeenCalledTimes(1);
+    expect(f.installBrowserTranslate).toHaveBeenCalledTimes(1);
     expect(f.setLanguageServerPortResolver).toHaveBeenCalledTimes(1);
     expect(f.setLanguageServerPortResolver.mock.calls[0][0]()).toBe(54321);
     const url = `https://127.0.0.1:54321${route}GetAvailableModels`;

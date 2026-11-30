@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as shared from '../proxy/shared';
-import { mapGeminiToAnthropic, mapAnthropicToGemini, mapAnthropicChunkToGemini } from '../proxy/translators/anthropic';
+import {
+  mapGeminiToAnthropic,
+  mapAnthropicToGemini,
+  mapAnthropicChunkToGemini,
+  stripAnthropicCacheControl,
+} from '../proxy/translators/anthropic';
 
 const toolArgumentCases: Array<{
   name: string;
@@ -109,13 +114,15 @@ describe('mapGeminiToAnthropic', () => {
     expect(parametersJsonSchema).toEqual(original);
   });
 
-  it('should convert systemInstruction to system parameter', () => {
+  it('should convert systemInstruction to cached system block array', () => {
     const body = {
       systemInstruction: { parts: [{ text: 'You are helpful.' }] },
       contents: [],
     };
     const result = mapGeminiToAnthropic(body, 'claude-3-5-sonnet-latest');
-    expect(result.system).toBe('You are helpful.');
+    expect(result.system).toEqual([
+      { type: 'text', text: 'You are helpful.', cache_control: { type: 'ephemeral' } },
+    ]);
   });
 
   it('should convert user messages', () => {
@@ -123,7 +130,10 @@ describe('mapGeminiToAnthropic', () => {
       contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
     };
     const result = mapGeminiToAnthropic(body, 'claude-3-5-sonnet-latest');
-    expect(result.messages[0]).toEqual({ role: 'user', content: 'Hello' });
+    expect(result.messages[0]).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: 'Hello', cache_control: { type: 'ephemeral' } }],
+    });
   });
 
   it('should convert model role to assistant', () => {
@@ -132,7 +142,9 @@ describe('mapGeminiToAnthropic', () => {
     };
     const result = mapGeminiToAnthropic(body, 'claude-3-5-sonnet-latest');
     expect(result.messages[0].role).toBe('assistant');
-    expect(result.messages[0].content).toBe('Hi!');
+    expect(result.messages[0].content).toEqual([
+      { type: 'text', text: 'Hi!', cache_control: { type: 'ephemeral' } },
+    ]);
   });
 
   it('should convert functionCall to tool_use content blocks', () => {
@@ -209,7 +221,11 @@ describe('mapGeminiToAnthropic', () => {
         { type: 'tool_result', tool_use_id: 'write-2', content: '{}' },
         { type: 'tool_result', tool_use_id: 'write-1', content: '{"error":"Permission denied"}' },
         { type: 'text', text: failure },
-        { type: 'text', text: 'Correct the arguments before retrying.' },
+        {
+          type: 'text',
+          text: 'Correct the arguments before retrying.',
+          cache_control: { type: 'ephemeral' },
+        },
       ],
     });
     expect(result.messages[0].content).toMatchObject([{ id: 'write-1' }, { id: 'write-2' }]);
@@ -277,9 +293,96 @@ describe('mapGeminiToAnthropic', () => {
       'claude-3-5-sonnet-latest',
     );
     expect(result.messages).toEqual([
-      { role: 'user', content: 'first\nsecond' },
-      { role: 'assistant', content: 'answer one\nanswer two' },
+      {
+        role: 'user',
+        content: [{ type: 'text', text: 'first\nsecond', cache_control: { type: 'ephemeral' } }],
+      },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'answer one\nanswer two', cache_control: { type: 'ephemeral' } }],
+      },
     ]);
+  });
+
+  it('injects at most 4 ephemeral cache_control breakpoints across tools, system, and the last 2 messages', () => {
+    const result = mapGeminiToAnthropic(
+      {
+        systemInstruction: { parts: [{ text: 'System rules' }] },
+        tools: [
+          {
+            functionDeclarations: [
+              { name: 'tool_a', description: 'A', parameters: { type: 'OBJECT', properties: {} } },
+              { name: 'tool_b', description: 'B', parameters: { type: 'OBJECT', properties: {} } },
+            ],
+          },
+        ],
+        contents: [
+          { role: 'user', parts: [{ text: 'turn 1' }] },
+          { role: 'model', parts: [{ text: 'reply 1' }] },
+          { role: 'user', parts: [{ text: 'turn 2' }] },
+          { role: 'model', parts: [{ text: 'reply 2' }] },
+        ],
+      },
+      'claude-sonnet-4-6',
+    );
+    expect(result.tools![0].cache_control).toBeUndefined();
+    expect(result.tools![1].cache_control).toEqual({ type: 'ephemeral' });
+    expect(result.system).toEqual([
+      { type: 'text', text: 'System rules', cache_control: { type: 'ephemeral' } },
+    ]);
+    expect(result.messages[0]).toEqual({ role: 'user', content: 'turn 1' });
+    expect(result.messages[1]).toEqual({ role: 'assistant', content: 'reply 1' });
+    expect(result.messages[2]).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: 'turn 2', cache_control: { type: 'ephemeral' } }],
+    });
+    expect(result.messages[3]).toEqual({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'reply 2', cache_control: { type: 'ephemeral' } }],
+    });
+
+    const clone = structuredClone(result) as unknown as Record<string, unknown>;
+    expect(stripAnthropicCacheControl(clone)).toBe(true);
+    expect(clone.system).toBe('System rules');
+    expect((clone.tools as Array<Record<string, unknown>>)[1].cache_control).toBeUndefined();
+    expect(JSON.stringify(clone)).not.toContain('cache_control');
+    expect(stripAnthropicCacheControl(clone)).toBe(false);
+  });
+
+  it('derives deterministic tool_use IDs across turns when historical functionCall parts omit id', () => {
+    const history = [
+      { role: 'user', parts: [{ text: 'Check two files' }] },
+      {
+        role: 'model',
+        parts: [
+          { functionCall: { name: 'read_file', args: { b: 2, a: 1 } } },
+          { functionCall: { name: 'read_file', args: { b: 2, a: 1 } } },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          { functionResponse: { name: 'read_file', response: { content: 'first' } } },
+          { functionResponse: { name: 'read_file', response: { content: 'second' } } },
+        ],
+      },
+    ];
+    const first = mapGeminiToAnthropic({ contents: history }, 'claude-sonnet-4-6');
+    const second = mapGeminiToAnthropic(
+      { contents: [...history, { role: 'model', parts: [{ text: 'Done' }] }, { role: 'user', parts: [{ text: 'Next' }] }] },
+      'claude-sonnet-4-6',
+    );
+    const firstCalls = first.messages[1].content as Array<{ id?: string; type: string }>;
+    const secondCalls = second.messages[1].content as Array<{ id?: string; type: string }>;
+    const firstResults = first.messages[2].content as Array<{ tool_use_id?: string; type: string }>;
+
+    expect(firstCalls[0].id).toMatch(/^call_[0-9a-f]{16}$/);
+    expect(firstCalls[1].id).toMatch(/^call_[0-9a-f]{16}$/);
+    expect(firstCalls[0].id).not.toBe(firstCalls[1].id);
+    expect(secondCalls[0].id).toBe(firstCalls[0].id);
+    expect(secondCalls[1].id).toBe(firstCalls[1].id);
+    expect(firstResults[0].tool_use_id).toBe(firstCalls[0].id);
+    expect(firstResults[1].tool_use_id).toBe(firstCalls[1].id);
   });
 });
 

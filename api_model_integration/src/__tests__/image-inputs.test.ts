@@ -40,12 +40,22 @@ afterAll(() => rmSync(fixtureDirectory, { recursive: true, force: true }));
 describe.each(['openai', 'anthropic'] as const)('%s image request translation', (format) => {
   const translate = (body: GeminiRequest) =>
     format === 'openai' ? mapGeminiToOpenAI(body, 'deepseek-flash') : mapGeminiToAnthropic(body, 'deepseek-flash');
-  const expectedInline = (data = PNG, mimeType = 'image/png') =>
+  const expectedInline = (data = PNG, mimeType = 'image/png', cached = false) =>
     format === 'openai'
       ? { type: 'image_url', image_url: { url: `data:${mimeType};base64,${data}` } }
-      : { type: 'image', source: { type: 'base64', media_type: mimeType, data } };
-  const expectedUrl = (url = imageUrl) =>
-    format === 'openai' ? { type: 'image_url', image_url: { url } } : { type: 'image', source: { type: 'url', url } };
+      : {
+          type: 'image',
+          source: { type: 'base64', media_type: mimeType, data },
+          ...(cached ? { cache_control: { type: 'ephemeral' } } : {}),
+        };
+  const expectedUrl = (url = imageUrl, cached = false) =>
+    format === 'openai'
+      ? { type: 'image_url', image_url: { url } }
+      : {
+          type: 'image',
+          source: { type: 'url', url },
+          ...(cached ? { cache_control: { type: 'ephemeral' } } : {}),
+        };
 
   it('preserves ordered text and multiple images, including images in earlier user turns', () => {
     const body: GeminiRequest = {
@@ -74,14 +84,28 @@ describe.each(['openai', 'anthropic'] as const)('%s image request translation', 
         expectedUrl(),
       ],
     });
-    expect(result.messages[1]).toMatchObject({ role: 'assistant', content: 'I can see both images.' });
-    expect(result.messages[2]).toEqual({ role: 'user', content: 'Compare them.' });
+    expect(result.messages[1]).toMatchObject(
+      format === 'openai'
+        ? { role: 'assistant', content: 'I can see both images.' }
+        : {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'I can see both images.', cache_control: { type: 'ephemeral' } }],
+          },
+    );
+    expect(result.messages[2]).toEqual(
+      format === 'openai'
+        ? { role: 'user', content: 'Compare them.' }
+        : {
+            role: 'user',
+            content: [{ type: 'text', text: 'Compare them.', cache_control: { type: 'ephemeral' } }],
+          },
+    );
     expect(body).toEqual(original);
   });
 
   it('supports an image-only message without adding a textual placeholder', () => {
     expect(translate({ contents: [{ role: 'user', parts: [inlineImage] }] }).messages[0].content).toEqual([
-      expectedInline(),
+      expectedInline(PNG, 'image/png', true),
     ]);
   });
 
@@ -90,7 +114,7 @@ describe.each(['openai', 'anthropic'] as const)('%s image request translation', 
       translate({
         contents: [{ role: 'user', parts: [{ fileData: { mimeType: 'image/png', fileUri: localImageUri } }] }],
       }).messages[0].content,
-    ).toEqual([expectedInline()]);
+    ).toEqual([expectedInline(PNG, 'image/png', true)]);
   });
 
   it.each([
@@ -120,17 +144,17 @@ describe.each(['openai', 'anthropic'] as const)('%s image request translation', 
       translate({
         contents: [{ role: 'user', parts: [{ fileData: { mimeType: 'image/png', fileUri: localhostUri } }] }],
       }).messages[0].content,
-    ).toEqual([expectedInline()]);
+    ).toEqual([expectedInline(PNG, 'image/png', true)]);
   });
 
   it('preserves the existing text-file attachment format', () => {
     const content = translate({
       contents: [{ role: 'user', parts: [{ fileData: { mimeType: 'text/plain', fileUri: localTextUri } }] }],
     }).messages[0].content;
-    expect(content).toBe(
+    expect(content).toEqual(
       format === 'openai'
         ? `[File content from ${localTextUri}]:\nA normal text attachment.`
-        : '[File:\nA normal text attachment.\n]',
+        : [{ type: 'text', text: '[File:\nA normal text attachment.\n]', cache_control: { type: 'ephemeral' } }],
     );
   });
 
@@ -140,7 +164,7 @@ describe.each(['openai', 'anthropic'] as const)('%s image request translation', 
       expect(
         translate({ contents: [{ role: 'user', parts: [{ fileData: { mimeType: 'image/png', fileUri: url } }] }] })
           .messages[0].content,
-      ).toEqual([expectedUrl(url)]);
+      ).toEqual([expectedUrl(url, true)]);
     },
   );
 
@@ -154,7 +178,7 @@ describe.each(['openai', 'anthropic'] as const)('%s image request translation', 
           },
         ],
       }).messages[0].content,
-    ).toEqual([expectedInline()]);
+    ).toEqual([expectedInline(PNG, 'image/png', true)]);
   });
 
   it.each([undefined, 'image/png'])(
@@ -164,7 +188,7 @@ describe.each(['openai', 'anthropic'] as const)('%s image request translation', 
         translate({
           contents: [{ role: 'user', parts: [{ fileData: { mimeType, fileUri: `data:image/png;base64,${PNG}` } }] }],
         }).messages[0].content,
-      ).toEqual([expectedInline()]);
+      ).toEqual([expectedInline(PNG, 'image/png', true)]);
     },
   );
 
@@ -226,17 +250,24 @@ describe.each(['openai', 'anthropic'] as const)('%s image request translation', 
         { role: 'tool', tool_call_id: 'shot-1', content: '{"ok":true}' },
         { role: 'user', content: companionContent },
       ]);
+      expect(messages.at(-1)).toMatchObject({ role: 'assistant', content: 'Both screenshots received.' });
     } else {
       expect(messages[1]).toEqual({
         role: 'user',
         content: [
           { type: 'tool_result', tool_use_id: 'shot-2', content: '{"ok":true}' },
           { type: 'tool_result', tool_use_id: 'shot-1', content: '{"ok":true}' },
-          ...companionContent,
+          { type: 'text', text: 'Screenshot 2:' },
+          expectedInline(),
+          { type: 'text', text: 'Screenshot 1:' },
+          expectedUrl(imageUrl, true),
         ],
       });
+      expect(messages.at(-1)).toMatchObject({
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Both screenshots received.', cache_control: { type: 'ephemeral' } }],
+      });
     }
-    expect(messages.at(-1)).toMatchObject({ role: 'assistant', content: 'Both screenshots received.' });
   });
 
   it.each(['model', 'assistant', 'system', 'tool'])(

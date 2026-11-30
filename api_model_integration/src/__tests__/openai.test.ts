@@ -964,4 +964,39 @@ describe('mapOpenAIChunkToGemini', () => {
     expect(zeroArgTerminal?.finishReason).toBe('STOP');
     expect(zeroArgTerminal?.content.parts).toEqual([{ functionCall: { name: 'list_dir', args: {}, id: 'z1' } }]);
   });
+
+  it('derives deterministic tool_calls IDs across turns when historical functionCall parts omit id', () => {
+    const history = [
+      { role: 'user', parts: [{ text: 'Inspect files' }] },
+      {
+        role: 'model',
+        parts: [
+          { functionCall: { name: 'read_file', args: { b: 2, a: 1 } } },
+          { functionCall: { name: 'read_file', args: { a: 1, b: 2 } } },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          { functionResponse: { name: 'read_file', response: { content: 'first' } } },
+          { functionResponse: { name: 'read_file', response: { content: 'second' } } },
+        ],
+      },
+    ];
+    const first = mapGeminiToOpenAI({ contents: history }, 'gpt-5.4');
+    const second = mapGeminiToOpenAI(
+      { contents: [...history, { role: 'model', parts: [{ text: 'Done' }] }, { role: 'user', parts: [{ text: 'Next' }] }] },
+      'gpt-5.4',
+    );
+    const firstCalls = first.messages[1].tool_calls!;
+    const secondCalls = second.messages[1].tool_calls!;
+
+    expect(firstCalls[0].id).toMatch(/^call_[0-9a-f]{16}$/);
+    expect(firstCalls[1].id).toMatch(/^call_[0-9a-f]{16}$/);
+    expect(firstCalls[0].id).not.toBe(firstCalls[1].id);
+    expect(secondCalls[0].id).toBe(firstCalls[0].id);
+    expect(secondCalls[1].id).toBe(firstCalls[1].id);
+    expect(first.messages[2].tool_call_id).toBe(firstCalls[0].id);
+    expect(first.messages[3].tool_call_id).toBe(firstCalls[1].id);
+  });
 });

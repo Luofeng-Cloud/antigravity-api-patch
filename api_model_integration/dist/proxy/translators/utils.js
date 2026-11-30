@@ -46,6 +46,8 @@ exports.normalizeToolSchema = normalizeToolSchema;
 exports.fixParamTypes = fixParamTypes;
 exports.translateToolCallToNative = translateToolCallToNative;
 exports.formatTranslatedResponse = formatTranslatedResponse;
+exports.deriveDeterministicToolCallId = deriveDeterministicToolCallId;
+const crypto_1 = require("crypto");
 const path = __importStar(require("path"));
 const electron_log_1 = __importDefault(require("electron-log"));
 function collectToolSchemas(body) {
@@ -566,5 +568,47 @@ function formatTranslatedResponse(translatedInfo, responseData) {
         return typeof responseData === 'string' ? responseData : JSON.stringify(responseData);
     }
     return typeof responseData === 'string' ? responseData : JSON.stringify(responseData);
+}
+// ─── Deterministic Tool Call ID ────────────────────────────────────────────
+function stableSerialize(value, depth = 0) {
+    if (depth > 32)
+        return '"[depth]"';
+    if (value === null || value === undefined)
+        return 'null';
+    if (typeof value === 'boolean' || typeof value === 'number')
+        return JSON.stringify(value);
+    if (typeof value === 'string')
+        return JSON.stringify(value);
+    if (Array.isArray(value)) {
+        return `[${value.map((entry) => stableSerialize(entry, depth + 1)).join(',')}]`;
+    }
+    if (typeof value === 'object') {
+        const record = value;
+        const keys = Object.keys(record)
+            .filter((key) => record[key] !== undefined)
+            .sort();
+        return `{${keys.map((key) => `${JSON.stringify(key)}:${stableSerialize(record[key], depth + 1)}`).join(',')}}`;
+    }
+    return JSON.stringify(String(value));
+}
+/**
+ * Derive a deterministic, prompt-cache-safe tool call ID for historical
+ * Gemini functionCall parts that omit `id` (e.g. replayed from built-in models).
+ * Output format `call_<16-hex>` satisfies both OpenAI (<=40 chars) and
+ * Anthropic (`^[a-zA-Z0-9_-]+$`) constraints.
+ */
+function deriveDeterministicToolCallId(turnIndex, callIndex, name, args) {
+    let serializedArgs;
+    try {
+        serializedArgs = stableSerialize(args ?? {});
+    }
+    catch {
+        serializedArgs = '"{}"';
+    }
+    const digest = (0, crypto_1.createHash)('sha256')
+        .update(`${turnIndex}:${callIndex}:${name}:${serializedArgs}`)
+        .digest('hex')
+        .slice(0, 16);
+    return `call_${digest}`;
 }
 //# sourceMappingURL=utils.js.map

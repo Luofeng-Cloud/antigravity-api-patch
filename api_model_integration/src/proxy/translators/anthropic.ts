@@ -13,6 +13,7 @@ import {
   nestedFunctionResponseParts,
 } from './images';
 import {
+  deriveDeterministicToolCallId,
   normalizeToolSchema,
   translateToolCallToNative,
   formatTranslatedResponse,
@@ -48,10 +49,21 @@ interface GeminiParameters {
   properties?: Record<string, unknown>;
 }
 
+interface AnthropicCacheControl {
+  type: 'ephemeral';
+}
+
+interface AnthropicSystemBlock {
+  type: 'text';
+  text: string;
+  cache_control?: AnthropicCacheControl;
+}
+
 interface AnthropicTool {
   name: string;
   description: string;
   input_schema: Record<string, unknown>;
+  cache_control?: AnthropicCacheControl;
 }
 
 interface GeminiContent {
@@ -102,6 +114,7 @@ interface AnthropicContentBlock {
   tool_use_id?: string;
   content?: string | AnthropicContentBlock[];
   source?: ImageSource;
+  cache_control?: AnthropicCacheControl;
 }
 
 type AnthropicMessageRole = 'user' | 'assistant';
@@ -114,7 +127,7 @@ interface AnthropicMessage {
 interface AnthropicRequestBody {
   model: string;
   messages: AnthropicMessage[];
-  system?: string;
+  system?: string | AnthropicSystemBlock[];
   max_tokens: number;
   temperature?: number;
   tools?: AnthropicTool[];
@@ -260,7 +273,8 @@ export function mapGeminiToAnthropic(
   }
 
   if (geminiBody.contents) {
-    for (const item of geminiBody.contents) {
+    for (let turnIndex = 0; turnIndex < geminiBody.contents.length; turnIndex++) {
+      const item = geminiBody.contents[turnIndex];
       if (item.parts) {
         assertUserImageParts(item.parts, item.role || 'user');
         const hasFunctionCall = item.parts.some((p) => p.functionCall);
@@ -269,10 +283,14 @@ export function mapGeminiToAnthropic(
 
         if (hasFunctionCall && item.role === 'model') {
           const contentBlocks: AnthropicContentBlock[] = [];
+          let callIndex = 0;
           for (const p of item.parts) {
             if (p.text && !p.thought) contentBlocks.push({ type: 'text', text: p.text });
             if (p.functionCall) {
-              const callId = p.functionCall.id || 'call_' + Math.random().toString(36).slice(2, 10);
+              const callId =
+                p.functionCall.id ||
+                deriveDeterministicToolCallId(turnIndex, callIndex, p.functionCall.name, p.functionCall.args);
+              callIndex += 1;
               const ids = historyCallIds.get(p.functionCall.name) || [];
               ids.push(callId);
               historyCallIds.set(p.functionCall.name, ids);
@@ -362,7 +380,124 @@ export function mapGeminiToAnthropic(
     if (anthTools.length > 0) result.tools = anthTools;
   }
 
+  applyAnthropicPromptCaching(result);
+
   return result;
+}
+
+const EPHEMERAL_CACHE_CONTROL: AnthropicCacheControl = { type: 'ephemeral' };
+const MAX_MESSAGE_CACHE_BREAKPOINTS = 2;
+
+function isCacheableBlock(block: AnthropicContentBlock): boolean {
+  if (block.type === 'thinking') return false;
+  if (block.type === 'text') return typeof block.text === 'string' && block.text.length > 0;
+  return true;
+}
+
+/**
+ * Inject standard Anthropic ephemeral prompt-caching breakpoints (<= 4 total):
+ * 1. Last tool definition (caches all tool schemas)
+ * 2. System prompt block (caches system instructions)
+ * 3. Up to 2 rolling breakpoints at the tail of recent non-empty messages
+ */
+function applyAnthropicPromptCaching(body: AnthropicRequestBody): void {
+  if (body.tools && body.tools.length > 0) {
+    const lastIdx = body.tools.length - 1;
+    body.tools[lastIdx] = { ...body.tools[lastIdx], cache_control: { ...EPHEMERAL_CACHE_CONTROL } };
+  }
+
+  if (typeof body.system === 'string' && body.system.trim().length > 0) {
+    body.system = [{ type: 'text', text: body.system, cache_control: { ...EPHEMERAL_CACHE_CONTROL } }];
+  }
+
+  let messageBreakpoints = 0;
+  for (let i = body.messages.length - 1; i >= 0 && messageBreakpoints < MAX_MESSAGE_CACHE_BREAKPOINTS; i--) {
+    const msg = body.messages[i];
+    if (typeof msg.content === 'string') {
+      if (msg.content.length === 0) continue;
+      msg.content = [{ type: 'text', text: msg.content, cache_control: { ...EPHEMERAL_CACHE_CONTROL } }];
+      messageBreakpoints += 1;
+    } else if (Array.isArray(msg.content) && msg.content.length > 0) {
+      let targetIdx = -1;
+      for (let j = msg.content.length - 1; j >= 0; j--) {
+        if (isCacheableBlock(msg.content[j])) {
+          targetIdx = j;
+          break;
+        }
+      }
+      if (targetIdx >= 0) {
+        const cloned = [...msg.content];
+        cloned[targetIdx] = { ...cloned[targetIdx], cache_control: { ...EPHEMERAL_CACHE_CONTROL } };
+        msg.content = cloned;
+        messageBreakpoints += 1;
+      }
+    }
+  }
+}
+
+/**
+ * Strip `cache_control` breakpoints and fold array-form `system` back to a plain
+ * string for one-shot fallback when a non-standard Anthropic gateway rejects them.
+ * Returns true if the payload was modified.
+ */
+export function stripAnthropicCacheControl(payload: Record<string, unknown>): boolean {
+  let changed = false;
+
+  if (Array.isArray(payload.system)) {
+    const textParts: string[] = [];
+    for (const block of payload.system) {
+      if (block && typeof block === 'object' && typeof (block as Record<string, unknown>).text === 'string') {
+        textParts.push((block as Record<string, unknown>).text as string);
+      }
+    }
+    payload.system = textParts.join('\n');
+    changed = true;
+  }
+
+  if (Array.isArray(payload.tools)) {
+    let toolsChanged = false;
+    const strippedTools = payload.tools.map((tool) => {
+      if (tool && typeof tool === 'object' && 'cache_control' in (tool as Record<string, unknown>)) {
+        toolsChanged = true;
+        const copy = { ...(tool as Record<string, unknown>) };
+        delete copy.cache_control;
+        return copy;
+      }
+      return tool;
+    });
+    if (toolsChanged) {
+      payload.tools = strippedTools;
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(payload.messages)) {
+    let messagesChanged = false;
+    const strippedMessages = payload.messages.map((entry) => {
+      if (!entry || typeof entry !== 'object') return entry;
+      const msg = entry as Record<string, unknown>;
+      if (!Array.isArray(msg.content)) return entry;
+      let contentChanged = false;
+      const strippedContent = msg.content.map((block) => {
+        if (block && typeof block === 'object' && 'cache_control' in (block as Record<string, unknown>)) {
+          contentChanged = true;
+          const copy = { ...(block as Record<string, unknown>) };
+          delete copy.cache_control;
+          return copy;
+        }
+        return block;
+      });
+      if (!contentChanged) return entry;
+      messagesChanged = true;
+      return { ...msg, content: strippedContent };
+    });
+    if (messagesChanged) {
+      payload.messages = strippedMessages;
+      changed = true;
+    }
+  }
+
+  return changed;
 }
 
 // ─── RESPONSE: Anthropic → Gemini ─────────────────────────────────────────

@@ -13,10 +13,19 @@ interface GeminiParameters {
     type: string;
     properties?: Record<string, unknown>;
 }
+interface AnthropicCacheControl {
+    type: 'ephemeral';
+}
+interface AnthropicSystemBlock {
+    type: 'text';
+    text: string;
+    cache_control?: AnthropicCacheControl;
+}
 interface AnthropicTool {
     name: string;
     description: string;
     input_schema: Record<string, unknown>;
+    cache_control?: AnthropicCacheControl;
 }
 interface GeminiContent {
     role?: string;
@@ -69,6 +78,7 @@ interface AnthropicContentBlock {
     tool_use_id?: string;
     content?: string | AnthropicContentBlock[];
     source?: ImageSource;
+    cache_control?: AnthropicCacheControl;
 }
 type AnthropicMessageRole = 'user' | 'assistant';
 interface AnthropicMessage {
@@ -78,7 +88,7 @@ interface AnthropicMessage {
 interface AnthropicRequestBody {
     model: string;
     messages: AnthropicMessage[];
-    system?: string;
+    system?: string | AnthropicSystemBlock[];
     max_tokens: number;
     temperature?: number;
     tools?: AnthropicTool[];
@@ -123,6 +133,12 @@ interface GeminiUsageMetadata {
 }
 declare function mapGeminiToolsToAnthropic(geminiTools: GeminiTool[]): AnthropicTool[];
 export declare function mapGeminiToAnthropic(geminiBody: GeminiRequestBody, modelName: string, stateKey?: string): AnthropicRequestBody;
+/**
+ * Strip `cache_control` breakpoints and fold array-form `system` back to a plain
+ * string for one-shot fallback when a non-standard Anthropic gateway rejects them.
+ * Returns true if the payload was modified.
+ */
+export declare function stripAnthropicCacheControl(payload: Record<string, unknown>): boolean;
 export declare function mapAnthropicToGemini(anthRes: AnthropicResponse, modelName: string, toolSchemas?: ToolSchemas): GeminiGenerateContentResponse;
 export declare function mapAnthropicChunkToGemini(chunk: AnthropicResponse, modelName: string, streamKey?: string, toolSchemas?: ToolSchemas): GeminiCandidate | null;
 export { mapGeminiToolsToAnthropic };

@@ -1806,4 +1806,49 @@ describe('provider and configuration contracts', () => {
     expect(warnings.some((msg) => msg.includes('Upstream stream error') && msg.includes('UNAVAILABLE'))).toBe(true);
     expect(warnings.some((msg) => msg.includes('AIzaSecretValue123'))).toBe(false);
   });
+
+  it('strips Anthropic cache_control breakpoints and retries once when a gateway rejects them with HTTP 400', async () => {
+    const seenPayloads: Record<string, unknown>[] = [];
+    const upstream = await serve(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+      seenPayloads.push(body);
+      if (seenPayloads.length === 1) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { type: 'invalid_request_error', message: 'Unsupported field: cache_control' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          content: [{ type: 'text', text: 'Recovered without cache_control' }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 12, output_tokens: 5 },
+        }),
+      );
+    });
+    const anthModel = model(upstream, { provider: 'anthropic', apiFormat: 'anthropic', maxRetries: 0 });
+    const url = await serve((_req, res) => {
+      void runCustomModelRequest(
+        res,
+        anthModel,
+        {
+          systemInstruction: { parts: [{ text: 'System rules' }] },
+          contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
+        },
+        false,
+        [anthModel],
+        false,
+      );
+    });
+    const response = await fetch(url);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Recovered without cache_control');
+    expect(seenPayloads).toHaveLength(2);
+    expect(Array.isArray(seenPayloads[0].system)).toBe(true);
+    expect(JSON.stringify(seenPayloads[0])).toContain('cache_control');
+    expect(seenPayloads[1].system).toBe('System rules');
+    expect(JSON.stringify(seenPayloads[1])).not.toContain('cache_control');
+  });
 });

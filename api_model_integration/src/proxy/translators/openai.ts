@@ -7,6 +7,7 @@ import { readFileSync } from 'fs';
 import log from 'electron-log';
 import { assertUserImageParts, getImageSource, localFilePath, nestedFunctionResponseParts } from './images';
 import {
+  deriveDeterministicToolCallId,
   normalizeToolSchema,
   translateToolCallToNative,
   formatTranslatedResponse,
@@ -285,7 +286,8 @@ export function mapGeminiToOpenAI(
   }
 
   if (geminiBody.contents) {
-    for (const item of geminiBody.contents) {
+    for (let turnIndex = 0; turnIndex < geminiBody.contents.length; turnIndex++) {
+      const item = geminiBody.contents[turnIndex];
       if (item.parts) {
         assertUserImageParts(item.parts, item.role || 'user');
         const hasFunctionCall = item.parts.some((p) => p.functionCall);
@@ -294,9 +296,13 @@ export function mapGeminiToOpenAI(
 
         if (hasFunctionCall && item.role === 'model') {
           const toolCalls: OpenAIToolCall[] = [];
+          let callIndex = 0;
           for (const p of item.parts) {
             if (p.functionCall) {
-              const callId = p.functionCall.id || 'call_' + Math.random().toString(36).slice(2, 10);
+              const callId =
+                p.functionCall.id ||
+                deriveDeterministicToolCallId(turnIndex, callIndex, p.functionCall.name, p.functionCall.args);
+              callIndex += 1;
               const ids = historyCallIds.get(p.functionCall.name) || [];
               ids.push(callId);
               historyCallIds.set(p.functionCall.name, ids);
