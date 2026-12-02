@@ -31,6 +31,7 @@ last_custom_400_payload.json
 last_native_catalog.json
 provider_models_cache.json
 custom_model_identities.json
+browser_translate.json
 *.bak
 *.backup
 

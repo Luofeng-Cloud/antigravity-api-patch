@@ -152,6 +152,7 @@ export function detectModelCapabilities(m: CustomModelConfig, includeDisplayName
     (m.provider === 'anthropic' ||
       m.provider === 'google' ||
       m.provider === 'gemini' ||
+      m.provider === 'vertex-express' ||
       IMAGE_SUPPORT_PATTERN.test(allNames) ||
       DEEPSEEK_IMAGE_PATTERN.test(allNames));
 

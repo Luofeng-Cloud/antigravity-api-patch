@@ -1,4 +1,5 @@
 /** Hermes-style model configuration IPC channels (status, credentials, discovery, thinking levels, open config). */
+import * as electron from 'electron';
 import { app, ipcMain, shell } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -21,6 +22,416 @@ import {
 import { discoverProviderModels } from './hermes/modelDiscovery';
 import { canonicalApiMode, type HermesApiMode } from './hermes/providerRegistry';
 import { nativeCatalogCapabilities, nativeModelExperiments } from './proxy/modelUtils';
+
+export interface LiveRefreshResult {
+  attempted: boolean;
+  refreshed: boolean;
+  lsRefreshed: boolean;
+  uiRefreshed: boolean;
+  uiMethod?: string;
+  reason?: string;
+}
+
+export interface LiveModelRefreshRuntime {
+  getLsPort?: () => number | undefined;
+  getLsCsrfToken?: () => string | undefined;
+  getLsBaseUrl?: () => string | undefined;
+  markFastRefresh?: (ttlMs?: number) => void;
+}
+
+interface HubWebContentsLike {
+  id?: number;
+  isDestroyed?: () => boolean;
+  getType?: () => string;
+  getURL?: () => string;
+  executeJavaScript?: (code: string, userGesture?: boolean) => Promise<unknown>;
+}
+
+const LS_REFRESH_TIMEOUT_MS = 8_000;
+const UI_REFRESH_TIMEOUT_MS = 5_000;
+
+let liveRefreshRuntime: LiveModelRefreshRuntime = {};
+let activeLiveRefresh: Promise<LiveRefreshResult> | null = null;
+let pendingLiveRefresh = false;
+const pendingRefreshSenders = new Set<HubWebContentsLike>();
+
+export function configureLiveModelRefresh(runtime: LiveModelRefreshRuntime): void {
+  liveRefreshRuntime = { ...liveRefreshRuntime, ...runtime };
+}
+
+function getRuntimeLsPort(): number {
+  try {
+    const port = liveRefreshRuntime.getLsPort?.();
+    if (typeof port === 'number' && Number.isInteger(port) && port > 0 && port <= 65535) return port;
+  } catch {
+    /* ignore */
+  }
+  return 0;
+}
+
+function getRuntimeLsCsrfToken(): string {
+  try {
+    const token = liveRefreshRuntime.getLsCsrfToken?.();
+    if (typeof token === 'string' && token.trim()) return token.trim();
+  } catch {
+    /* ignore */
+  }
+  return '';
+}
+
+function getRuntimeLsProtocol(): 'http:' | 'https:' {
+  try {
+    const baseUrl = liveRefreshRuntime.getLsBaseUrl?.();
+    if (typeof baseUrl === 'string' && baseUrl.startsWith('http://')) return 'http:';
+  } catch {
+    /* ignore */
+  }
+  return 'https:';
+}
+
+function markProxyFastRefresh(): void {
+  try {
+    if (typeof liveRefreshRuntime.markFastRefresh === 'function') {
+      liveRefreshRuntime.markFastRefresh(10_000);
+      return;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const proxyMod = require('./proxy') as { markLocalCatalogFastRefresh?: (ttlMs?: number) => void };
+    proxyMod.markLocalCatalogFastRefresh?.(10_000);
+  } catch {
+    /* Optional when loaded in isolated unit-test VMs without ./proxy */
+  }
+}
+
+function forceRefreshLanguageServerModels(port: number, csrfToken: string, protocol: 'http:' | 'https:'): Promise<{
+  ok: boolean;
+  reason?: string;
+}> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (result: { ok: boolean; reason?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    let transport: { request: typeof import('node:https').request } | undefined;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      transport = require(protocol === 'http:' ? 'http' : 'https') as {
+        request: typeof import('node:https').request;
+      };
+    } catch {
+      done({ ok: false, reason: 'transport-unavailable' });
+      return;
+    }
+    if (!transport || typeof transport.request !== 'function') {
+      done({ ok: false, reason: 'transport-unavailable' });
+      return;
+    }
+
+    const payload = JSON.stringify({ forceRefresh: true });
+    let req: import('node:http').ClientRequest | undefined;
+    const timer = setTimeout(() => {
+      try {
+        req?.destroy();
+      } catch {
+        /* ignore */
+      }
+      done({ ok: false, reason: 'ls-refresh-timeout' });
+    }, LS_REFRESH_TIMEOUT_MS);
+    timer.unref?.();
+
+    try {
+      req = transport.request(
+        {
+          hostname: '127.0.0.1',
+          port,
+          path: '/exa.language_server_pb.LanguageServerService/GetAvailableModels',
+          method: 'POST',
+          ...(protocol === 'https:' ? { rejectUnauthorized: false } : {}),
+          agent: false,
+          headers: {
+            'content-type': 'application/json',
+            'connect-protocol-version': '1',
+            ...(csrfToken ? { 'x-codeium-csrf-token': csrfToken } : {}),
+            'content-length': String(payload.length),
+          },
+        },
+        (res) => {
+          const status = res.statusCode || 0;
+          res.resume();
+          if (status >= 200 && status < 300) {
+            done({ ok: true });
+          } else {
+            done({ ok: false, reason: `ls-http-${status}` });
+          }
+        },
+      );
+      req.on('error', (err) => done({ ok: false, reason: err instanceof Error ? err.message : String(err) }));
+      req.end(payload);
+    } catch (err) {
+      done({ ok: false, reason: err instanceof Error ? err.message : String(err) });
+    }
+  });
+}
+
+export const RENDERER_MODEL_REFRESH_SCRIPT = `(async function () {
+  try {
+    var rootEl = document.getElementById('root') || (document.body && document.body.firstElementChild) || document.body;
+    if (!rootEl) return { ok: false, reason: 'no-root' };
+
+    var findFiber = function (el) {
+      if (!el) return null;
+      var keys = Object.keys(el);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (k.indexOf('__reactContainer$') === 0) {
+          var v = el[k];
+          if (v && v.stateNode && v.stateNode.current) return v.stateNode.current;
+          if (v && (v.child || v.memoizedProps !== undefined)) return v;
+        }
+        if (k.indexOf('__reactFiber$') === 0) {
+          return el[k];
+        }
+      }
+      return null;
+    };
+
+    var startFiber = findFiber(rootEl) || findFiber(document.body);
+    if (!startFiber && document.body && document.body.children) {
+      for (var c = 0; c < document.body.children.length && !startFiber; c++) {
+        startFiber = findFiber(document.body.children[c]);
+      }
+    }
+    if (!startFiber) return { ok: false, reason: 'no-react-fiber' };
+    while (startFiber.return) startFiber = startFiber.return;
+
+    var refreshModelsFn = null;
+    var agentService = null;
+    var reduxStore = null;
+    var stack = [startFiber];
+    var visited = 0;
+    var MAX_NODES = 25000;
+
+    while (stack.length > 0 && visited < MAX_NODES) {
+      var fiber = stack.pop();
+      if (!fiber) continue;
+      visited++;
+
+      var props = fiber.memoizedProps;
+      if (props && typeof props === 'object') {
+        if (
+          !refreshModelsFn &&
+          typeof props.refreshModels === 'function' &&
+          ('modelOptions' in props || 'userStatus' in props)
+        ) {
+          refreshModelsFn = props.refreshModels;
+        }
+        var val = props.value;
+        if (val && typeof val === 'object') {
+          if (!agentService && typeof val.getUserStatus === 'function') {
+            agentService = val;
+          }
+          if (
+            !reduxStore &&
+            val.store &&
+            typeof val.store.dispatch === 'function' &&
+            typeof val.store.getState === 'function'
+          ) {
+            try {
+              var st = val.store.getState();
+              if (st && typeof st === 'object' && 'userStatus' in st) {
+                reduxStore = val.store;
+              }
+            } catch (_e) {}
+          }
+        }
+      }
+
+      if (refreshModelsFn) break;
+      if (fiber.sibling) stack.push(fiber.sibling);
+      if (fiber.child) stack.push(fiber.child);
+    }
+
+    if (typeof refreshModelsFn === 'function') {
+      await refreshModelsFn();
+      return { ok: true, method: 'refreshModels' };
+    }
+    if (agentService && reduxStore) {
+      var res = await agentService.getUserStatus();
+      if (res && res.userStatus) {
+        reduxStore.dispatch({ type: 'userStatus/setUserStatus', payload: res.userStatus });
+        return { ok: true, method: 'agentService+redux' };
+      }
+      return { ok: false, reason: 'empty-user-status' };
+    }
+    return { ok: false, reason: 'no-refresh-hook' };
+  } catch (err) {
+    return { ok: false, reason: err && err.message ? String(err.message) : String(err) };
+  }
+})()`;
+
+function isSameOriginHubWebContents(wc: HubWebContentsLike, lsPort: number): boolean {
+  try {
+    if (!wc || (typeof wc.isDestroyed === 'function' && wc.isDestroyed())) return false;
+    if (typeof wc.executeJavaScript !== 'function') return false;
+    const type = typeof wc.getType === 'function' ? wc.getType() : '';
+    if (type === 'webview' || type === 'devtools' || type === 'backgroundPage') return false;
+    const rawUrl = typeof wc.getURL === 'function' ? wc.getURL() : '';
+    if (!rawUrl) return false;
+    const parsed = new URL(rawUrl);
+    if (!['http:', 'https:'].includes(parsed.protocol)) return false;
+    if (!['127.0.0.1', 'localhost'].includes(parsed.hostname)) return false;
+    return Number(parsed.port) === lsPort;
+  } catch {
+    return false;
+  }
+}
+
+function collectTargetHubWebContents(senders: Set<HubWebContentsLike>, lsPort: number): HubWebContentsLike[] {
+  const targets = new Map<number | HubWebContentsLike, HubWebContentsLike>();
+  const add = (wc: HubWebContentsLike | undefined) => {
+    if (!wc) return;
+    if (typeof wc.isDestroyed === 'function' && wc.isDestroyed()) return;
+    if (typeof wc.executeJavaScript !== 'function') return;
+    const key = typeof wc.id === 'number' ? wc.id : wc;
+    if (!targets.has(key)) targets.set(key, wc);
+  };
+  for (const sender of senders) add(sender);
+  try {
+    const wcApi = (electron as unknown as { webContents?: { getAllWebContents?: () => HubWebContentsLike[] } })
+      .webContents;
+    const all = typeof wcApi?.getAllWebContents === 'function' ? wcApi.getAllWebContents() : [];
+    for (const wc of all) {
+      if (isSameOriginHubWebContents(wc, lsPort)) add(wc);
+    }
+  } catch {
+    /* ignore */
+  }
+  return [...targets.values()];
+}
+
+interface RendererRefreshScriptResult {
+  ok?: boolean;
+  method?: string;
+  reason?: string;
+}
+
+async function runRendererRefreshOnTarget(
+  wc: HubWebContentsLike,
+): Promise<{ ok: boolean; method?: string; reason?: string }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const res = await Promise.race<RendererRefreshScriptResult>([
+      wc.executeJavaScript!(RENDERER_MODEL_REFRESH_SCRIPT, false) as Promise<RendererRefreshScriptResult>,
+      new Promise<RendererRefreshScriptResult>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false, reason: 'ui-refresh-timeout' }), UI_REFRESH_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    return {
+      ok: Boolean(res && res.ok),
+      ...(res?.method ? { method: res.method } : {}),
+      ...(res?.reason ? { reason: res.reason } : {}),
+    };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function performLiveModelRefresh(senders: Set<HubWebContentsLike>): Promise<LiveRefreshResult> {
+  const lsPort = getRuntimeLsPort();
+  if (!lsPort) {
+    return {
+      attempted: false,
+      refreshed: false,
+      lsRefreshed: false,
+      uiRefreshed: false,
+      reason: 'ls-port-unavailable',
+    };
+  }
+
+  markProxyFastRefresh();
+  const lsResult = await forceRefreshLanguageServerModels(lsPort, getRuntimeLsCsrfToken(), getRuntimeLsProtocol());
+  if (!lsResult.ok) {
+    return {
+      attempted: true,
+      refreshed: false,
+      lsRefreshed: false,
+      uiRefreshed: false,
+      reason: lsResult.reason || 'ls-refresh-failed',
+    };
+  }
+
+  const targets = collectTargetHubWebContents(senders, lsPort);
+  if (!targets.length) {
+    return {
+      attempted: true,
+      refreshed: false,
+      lsRefreshed: true,
+      uiRefreshed: false,
+      reason: 'no-hub-webcontents',
+    };
+  }
+
+  const results = await Promise.all(targets.map((wc) => runRendererRefreshOnTarget(wc)));
+  const succeeded = results.find((r) => r.ok);
+  if (succeeded) {
+    return {
+      attempted: true,
+      refreshed: true,
+      lsRefreshed: true,
+      uiRefreshed: true,
+      ...(succeeded.method ? { uiMethod: succeeded.method } : {}),
+    };
+  }
+  return {
+    attempted: true,
+    refreshed: false,
+    lsRefreshed: true,
+    uiRefreshed: false,
+    reason: results.find((r) => r.reason)?.reason || 'ui-refresh-failed',
+  };
+}
+
+/**
+ * Force-refresh Language Server's model catalog and push updated UserStatus into the
+ * Antigravity Hub React/Redux store. Concurrent edits coalesce via single-flight + trailing rerun
+ * so rapid checkbox toggling never races or drops the final state.
+ */
+export async function refreshLiveAntigravityModels(sender?: HubWebContentsLike): Promise<LiveRefreshResult> {
+  if (sender) pendingRefreshSenders.add(sender);
+  if (activeLiveRefresh) {
+    pendingLiveRefresh = true;
+    return activeLiveRefresh;
+  }
+
+  let lastResult: LiveRefreshResult = {
+    attempted: false,
+    refreshed: false,
+    lsRefreshed: false,
+    uiRefreshed: false,
+  };
+  const run = (async (): Promise<LiveRefreshResult> => {
+    try {
+      do {
+        pendingLiveRefresh = false;
+        const batch = new Set(pendingRefreshSenders);
+        pendingRefreshSenders.clear();
+        lastResult = await performLiveModelRefresh(batch);
+      } while (pendingLiveRefresh);
+      return lastResult;
+    } finally {
+      if (activeLiveRefresh === run) activeLiveRefresh = null;
+    }
+  })();
+
+  activeLiveRefresh = run;
+  return run;
+}
 
 function getDataDirectory(): string {
   return path.join(app.getPath('home'), '.gemini', 'antigravity');
@@ -144,7 +555,16 @@ export function registerCustomModelHandlers(): void {
 
   ipcMain.handle('hermes:get-status', async () => buildStatusResponse(dataDir));
 
-  ipcMain.handle('hermes:reload-models', async () => buildStatusResponse(dataDir));
+  ipcMain.handle('hermes:reload-models', async (event) => {
+    const status = buildStatusResponse(dataDir);
+    const liveRefresh = await refreshLiveAntigravityModels(event?.sender);
+    return { ...status, liveRefresh };
+  });
+
+  ipcMain.handle('hermes:sync-live-models', async (event) => {
+    const liveRefresh = await refreshLiveAntigravityModels(event?.sender);
+    return { success: liveRefresh.refreshed, liveRefresh };
+  });
 
   ipcMain.handle('hermes:open-config-file', async (_event, target: unknown) => {
     const kind = target === 'env' ? 'env' : 'yaml';
@@ -173,44 +593,53 @@ export function registerCustomModelHandlers(): void {
     }
   });
 
-  ipcMain.handle('hermes:save-provider-credentials', async (_event, rawInput: unknown) => {
+  ipcMain.handle('hermes:save-provider-credentials', async (event, rawInput: unknown) => {
     try {
       const input = asRecord(rawInput) as unknown as SaveCredentialsInput;
       const provider = saveProviderCredentials(dataDir, input);
+      const status = buildStatusResponse(dataDir);
+      const liveRefresh = await refreshLiveAntigravityModels(event?.sender);
       return {
         success: true,
         provider,
         providers: listProviderStates(dataDir),
-        status: buildStatusResponse(dataDir),
+        status,
+        liveRefresh,
       };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
 
-  ipcMain.handle('hermes:save-custom-provider', async (_event, rawInput: unknown) => {
+  ipcMain.handle('hermes:save-custom-provider', async (event, rawInput: unknown) => {
     try {
       const input = asRecord(rawInput) as unknown as SaveCustomProviderInput;
       const provider = saveCustomProvider(dataDir, input);
+      const status = buildStatusResponse(dataDir);
+      const liveRefresh = await refreshLiveAntigravityModels(event?.sender);
       return {
         success: true,
         provider,
         providers: listProviderStates(dataDir),
-        status: buildStatusResponse(dataDir),
+        status,
+        liveRefresh,
       };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
 
-  ipcMain.handle('hermes:delete-custom-provider', async (_event, rawScopeKey: unknown) => {
+  ipcMain.handle('hermes:delete-custom-provider', async (event, rawScopeKey: unknown) => {
     try {
       const scopeKey = typeof rawScopeKey === 'string' ? rawScopeKey : String(asRecord(rawScopeKey).scopeKey || '');
       deleteCustomProvider(dataDir, scopeKey);
+      const status = buildStatusResponse(dataDir);
+      const liveRefresh = await refreshLiveAntigravityModels(event?.sender);
       return {
         success: true,
         providers: listProviderStates(dataDir),
-        status: buildStatusResponse(dataDir),
+        status,
+        liveRefresh,
       };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -256,30 +685,36 @@ export function registerCustomModelHandlers(): void {
     }
   });
 
-  ipcMain.handle('hermes:toggle-model', async (_event, rawInput: unknown) => {
+  ipcMain.handle('hermes:toggle-model', async (event, rawInput: unknown) => {
     try {
       const input = asRecord(rawInput) as unknown as ToggleModelInput;
       const provider = toggleProviderModel(dataDir, input);
+      const status = buildStatusResponse(dataDir);
+      const liveRefresh = await refreshLiveAntigravityModels(event?.sender);
       return {
         success: true,
         provider,
         providers: listProviderStates(dataDir),
-        status: buildStatusResponse(dataDir),
+        status,
+        liveRefresh,
       };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
 
-  ipcMain.handle('hermes:update-model-thinking', async (_event, rawInput: unknown) => {
+  ipcMain.handle('hermes:update-model-thinking', async (event, rawInput: unknown) => {
     try {
       const input = asRecord(rawInput) as unknown as UpdateModelThinkingInput;
       const provider = updateModelConfig(dataDir, input);
+      const status = buildStatusResponse(dataDir);
+      const liveRefresh = await refreshLiveAntigravityModels(event?.sender);
       return {
         success: true,
         provider,
         providers: listProviderStates(dataDir),
-        status: buildStatusResponse(dataDir),
+        status,
+        liveRefresh,
       };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };

@@ -37,7 +37,15 @@ export interface CustomModel {
     supportsVision?: boolean;
     supportsThinking?: boolean;
     nativeThinkingLevel?: number;
+    supportedEfforts?: import('./hermes/reasoningPolicy').ReasoningEffortLevel[];
 }
+/**
+ * Allow the next `/v1internal:fetchAvailableModels` request within `ttlMs` to merge
+ * updated local Hermes models onto the already-cached native Cloud Code catalog without
+ * waiting for an upstream round-trip. Falls back to normal upstream forwarding when no
+ * cached native catalog exists yet.
+ */
+export declare function markLocalCatalogFastRefresh(ttlMs?: number): void;
 export interface ProxyStartOptions {
     /** Fixed loopback port for the IDE service; no automatic port fallback. */
     port?: number;

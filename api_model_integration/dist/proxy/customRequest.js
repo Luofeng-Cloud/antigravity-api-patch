@@ -90,6 +90,12 @@ function stopCustomRequests() {
         controller.abort();
     reasoningReplay_1.reasoningReplayCache.clear();
 }
+class StreamReasoningRetryError extends Error {
+    constructor() {
+        super('Retry request after reasoning effort downgrade.');
+        this.name = 'StreamReasoningRetryError';
+    }
+}
 class UpstreamError extends Error {
     constructor(message, status = 502, retryable = true, retryAfter = 0, mayFallback = true) {
         super(message);
@@ -525,8 +531,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
             let modelFailed = false;
             let reasoningOverride = undefined;
             let reasoningDowngradeRetries = 0;
+            let genericReasoningProbes = 0;
             let pendingRuntimeCap = undefined;
             const MAX_REASONING_DOWNGRADE_RETRIES = 5;
+            const MAX_GENERIC_REASONING_PROBES = 2;
             const retries = kind === 'generation-test' ? 0 : Math.min(5, Math.max(0, model.maxRetries ?? 3));
             for (let attempt = 0; attempt <= retries; attempt++) {
                 const stateKey = (0, crypto_1.randomUUID)();
@@ -613,6 +621,92 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         (0, google_1.forceThoughtSignatureSentinel)(payload);
                     if (disableAnthropicCacheControl && format === 'anthropic')
                         (0, anthropic_1.stripAnthropicCacheControl)(payload);
+                    const evaluateReasoningDowngrade = (errorStatus, errorBody, sourceLabel) => {
+                        if ((errorStatus !== 400 && errorStatus !== 422) || compactionEffort !== undefined)
+                            return false;
+                        if (reasoningOverride === null)
+                            return false;
+                        const currentSent = (reasoningOverride !== undefined ? reasoningOverride : undefined) ??
+                            lastEffortResolution?.effective ??
+                            model.reasoningEffort;
+                        const hasActiveReasoning = Boolean(lastEffortResolution?.adaptiveOnly || currentSent || model.thinkingBudget !== undefined);
+                        if (!hasActiveReasoning)
+                            return false;
+                        const explicitMatch = (0, reasoningPolicy_1.isReasoningRejectionError)(errorStatus, errorBody);
+                        const genericMatch = !explicitMatch &&
+                            genericReasoningProbes < MAX_GENERIC_REASONING_PROBES &&
+                            (0, reasoningPolicy_1.isAmbiguousGenericBadRequest)(errorStatus, errorBody);
+                        if (!explicitMatch && !genericMatch)
+                            return false;
+                        if (reasoningDowngradeRetries >= MAX_REASONING_DOWNGRADE_RETRIES)
+                            return false;
+                        const channelText = sourceLabel === 'stream' ? '流内' : sourceLabel === 'json' ? '响应体' : 'HTTP';
+                        if (lastEffortResolution?.adaptiveOnly) {
+                            reasoningDowngradeRetries += 1;
+                            if (genericMatch)
+                                genericReasoningProbes += 1;
+                            reasoningOverride = null;
+                            pendingRuntimeCap = {
+                                unsupported: true,
+                                reason: `接口返回 ${channelText} ${errorStatus} 拒绝自适应思考参数，已自动剥离`,
+                            };
+                            electron_log_1.default.warn(`[Proxy] Upstream rejected adaptive reasoning (${sourceLabel} ${errorStatus}) for ${model.name}; retrying without reasoning parameter`);
+                            return true;
+                        }
+                        if (currentSent) {
+                            const next = explicitMatch
+                                ? (0, reasoningPolicy_1.computeNextDowngradeAttempt)(currentSent, errorBody)
+                                : (0, reasoningPolicy_1.computeGenericBadRequestDowngrade)(currentSent);
+                            reasoningDowngradeRetries += 1;
+                            if (genericMatch)
+                                genericReasoningProbes += 1;
+                            if (next.strip) {
+                                reasoningOverride = null;
+                                pendingRuntimeCap = {
+                                    unsupported: true,
+                                    reason: `接口返回 ${channelText} ${errorStatus} 拒绝思考强度参数，已自动剥离`,
+                                };
+                                electron_log_1.default.warn(`[Proxy] Upstream rejected reasoning effort (${currentSent}, ${sourceLabel} ${errorStatus}${genericMatch ? ', generic' : ''}) for ${model.name}; retrying without reasoning parameter`);
+                                return true;
+                            }
+                            if (next.nextEffort) {
+                                reasoningOverride = next.nextEffort;
+                                const safeAllowed = next.learnedAllowed ??
+                                    (currentSent === 'high' || currentSent === 'xhigh' || currentSent === 'max'
+                                        ? (0, reasoningPolicy_1.levelsUpTo)(next.nextEffort)
+                                        : undefined);
+                                pendingRuntimeCap = {
+                                    ...(safeAllowed ? { allowedLevels: safeAllowed } : {}),
+                                    reason: `接口最高支持 ${next.nextEffort}（${channelText} ${errorStatus} 自动降级）`,
+                                };
+                                electron_log_1.default.warn(`[Proxy] Upstream rejected reasoning effort '${currentSent}' (${sourceLabel} ${errorStatus}${genericMatch ? ', generic' : ''}) for ${model.name}; retrying with '${next.nextEffort}'`);
+                                return true;
+                            }
+                            return false;
+                        }
+                        if (model.thinkingBudget !== undefined) {
+                            reasoningDowngradeRetries += 1;
+                            if (genericMatch)
+                                genericReasoningProbes += 1;
+                            reasoningOverride = null;
+                            pendingRuntimeCap = {
+                                unsupported: true,
+                                reason: `接口返回 ${channelText} ${errorStatus} 拒绝 thinkingBudget 参数，已自动剥离`,
+                            };
+                            electron_log_1.default.warn(`[Proxy] Upstream rejected thinkingBudget (${sourceLabel} ${errorStatus}) for ${model.name}; retrying without reasoning parameter`);
+                            return true;
+                        }
+                        return false;
+                    };
+                    const commitPendingRuntimeCap = () => {
+                        if (!pendingRuntimeCap)
+                            return;
+                        const cap = pendingRuntimeCap;
+                        pendingRuntimeCap = undefined;
+                        if (cap.unsupported || cap.allowedLevels?.length) {
+                            (0, reasoningPolicy_1.recordRuntimeEffortCap)(model.apiUrl, externalName, cap);
+                        }
+                    };
                     const sendUpstreamRequest = async (reqPayload, freshSocket, isContinuationHop = false) => {
                         counts.upstreamAttempts += 1;
                         const idleTimeoutMs = model.idleTimeout ?? model.timeout ?? 120000;
@@ -685,74 +779,13 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                     retryCacheControl: true,
                                 };
                             }
-                            if ((statusCode === 400 || statusCode === 422) &&
-                                compactionEffort === undefined &&
-                                reasoningDowngradeRetries < MAX_REASONING_DOWNGRADE_RETRIES &&
-                                reasoningOverride !== null &&
-                                (0, reasoningPolicy_1.isReasoningRejectionError)(statusCode, errorBody)) {
-                                if (lastEffortResolution?.adaptiveOnly) {
-                                    reasoningDowngradeRetries += 1;
-                                    reasoningOverride = null;
-                                    pendingRuntimeCap = {
-                                        unsupported: true,
-                                        reason: `接口返回 HTTP ${statusCode} 拒绝自适应思考参数，已自动剥离`,
-                                    };
-                                    electron_log_1.default.warn(`[Proxy] Upstream rejected adaptive reasoning for ${model.name}; retrying without reasoning parameter`);
-                                    upstreamRes.destroy();
-                                    return {
-                                        retrySignature: false,
-                                        retryReasoning: true,
-                                        retryCacheControl: false,
-                                    };
-                                }
-                                const currentSent = (reasoningOverride !== undefined ? reasoningOverride : undefined) ??
-                                    lastEffortResolution?.effective ??
-                                    model.reasoningEffort;
-                                if (currentSent) {
-                                    const next = (0, reasoningPolicy_1.computeNextDowngradeAttempt)(currentSent, errorBody);
-                                    reasoningDowngradeRetries += 1;
-                                    if (next.strip) {
-                                        reasoningOverride = null;
-                                        pendingRuntimeCap = {
-                                            unsupported: true,
-                                            reason: `接口返回 HTTP ${statusCode} 拒绝思考强度参数，已自动剥离`,
-                                        };
-                                        electron_log_1.default.warn(`[Proxy] Upstream rejected reasoning effort (${currentSent}) for ${model.name}; retrying without reasoning parameter`);
-                                    }
-                                    else if (next.nextEffort) {
-                                        reasoningOverride = next.nextEffort;
-                                        const safeAllowed = next.learnedAllowed ??
-                                            (currentSent === 'high' || currentSent === 'xhigh' || currentSent === 'max'
-                                                ? (0, reasoningPolicy_1.levelsUpTo)(next.nextEffort)
-                                                : undefined);
-                                        pendingRuntimeCap = {
-                                            ...(safeAllowed ? { allowedLevels: safeAllowed } : {}),
-                                            reason: `接口最高支持 ${next.nextEffort}（HTTP ${statusCode} 自动降级）`,
-                                        };
-                                        electron_log_1.default.warn(`[Proxy] Upstream rejected reasoning effort '${currentSent}' for ${model.name}; retrying with '${next.nextEffort}'`);
-                                    }
-                                    upstreamRes.destroy();
-                                    return {
-                                        retrySignature: false,
-                                        retryReasoning: true,
-                                        retryCacheControl: false,
-                                    };
-                                }
-                                else if (model.thinkingBudget !== undefined) {
-                                    reasoningDowngradeRetries += 1;
-                                    reasoningOverride = null;
-                                    pendingRuntimeCap = {
-                                        unsupported: true,
-                                        reason: `接口返回 HTTP ${statusCode} 拒绝 thinkingBudget 参数，已自动剥离`,
-                                    };
-                                    electron_log_1.default.warn(`[Proxy] Upstream rejected thinkingBudget for ${model.name}; retrying without reasoning parameter`);
-                                    upstreamRes.destroy();
-                                    return {
-                                        retrySignature: false,
-                                        retryReasoning: true,
-                                        retryCacheControl: false,
-                                    };
-                                }
+                            if (evaluateReasoningDowngrade(statusCode, errorBody, 'http')) {
+                                upstreamRes.destroy();
+                                return {
+                                    retrySignature: false,
+                                    retryReasoning: true,
+                                    retryCacheControl: false,
+                                };
                             }
                             try {
                                 const enableDump = process.env.ANTIGRAVITY_DEBUG_400_DUMP === '1' &&
@@ -796,9 +829,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         continue;
                     }
                     if (pendingRuntimeCap) {
-                        if (pendingRuntimeCap.unsupported || pendingRuntimeCap.allowedLevels?.length) {
-                            (0, reasoningPolicy_1.recordRuntimeEffortCap)(model.apiUrl, externalName, pendingRuntimeCap);
-                        }
+                        // Prepare route notice for this downgraded attempt, but defer persisting runtime cap
+                        // until upstream actually delivers valid output (prevents false-positive cache poisoning).
                         lastEffortResolution = {
                             requested: model.reasoningEffort ??
                                 pendingRuntimeCap.allowedLevels?.[pendingRuntimeCap.allowedLevels.length - 1] ??
@@ -810,7 +842,6 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             wireMode: lastEffortResolution?.wireMode ?? 'reasoning_effort',
                             reason: pendingRuntimeCap.reason,
                         };
-                        pendingRuntimeCap = undefined;
                     }
                     let pendingRouteNotice = kind === 'request' && compactionEffort === undefined && lastEffortResolution?.redirected
                         ? (0, reasoningPolicy_1.formatEffortRouteNotice)(lastEffortResolution)
@@ -844,6 +875,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         let usageEmitted = false;
                         let pendingTerminal;
                         const emitCandidate = (candidate, usage) => {
+                            commitPendingRuntimeCap();
                             writeCandidate(candidate, usage);
                             if (usage)
                                 usageEmitted = true;
@@ -884,7 +916,18 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 }
                                 if (chunk.error || chunk.type === 'error') {
                                     loggedHttpError = true;
-                                    electron_log_1.default.warn(`[Proxy] Upstream stream error for custom model ${model.name}: ${summarizeUpstreamErrorForLog(JSON.stringify(chunk))}`);
+                                    const streamErrJson = JSON.stringify(chunk);
+                                    electron_log_1.default.warn(`[Proxy] Upstream stream error for custom model ${model.name}: ${summarizeUpstreamErrorForLog(streamErrJson)}`);
+                                    if (!emitted && !upstreamOutput && hopCount === 0) {
+                                        const streamErrInfo = (0, reasoningPolicy_1.extractStreamErrorInfo)(chunk);
+                                        if (streamErrInfo && evaluateReasoningDowngrade(streamErrInfo.status, streamErrInfo.body, 'stream')) {
+                                            currentUpstream.destroy();
+                                            throw new StreamReasoningRetryError();
+                                        }
+                                        if (streamErrInfo && (streamErrInfo.status === 400 || streamErrInfo.status === 422)) {
+                                            throw new UpstreamError('Upstream reported a stream error.', streamErrInfo.status, false, 0, false);
+                                        }
+                                    }
                                     throw new UpstreamError('Upstream reported a stream error.');
                                 }
                                 if (format === 'google' && maxLongDecodeHops > 1) {
@@ -1009,7 +1052,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             emitCandidate({ content: { parts: [], role: 'model' }, finishReason: 'STOP', index: 0 }, usageEmitted ? undefined : usageTracker.snapshot());
                     }
                     else {
-                        const readJsonBody = async (streamRes) => {
+                        const readJsonBody = async (streamRes, allowReasoningRetry = false) => {
                             let size = 0;
                             const chunks = [];
                             for await (const bytes of streamRes) {
@@ -1025,11 +1068,21 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             catch {
                                 throw new UpstreamError('Upstream returned invalid JSON.');
                             }
-                            if (parsedBody.error)
+                            if (parsedBody.error) {
+                                const jsonErrInfo = (0, reasoningPolicy_1.extractStreamErrorInfo)(parsedBody);
+                                if (allowReasoningRetry &&
+                                    jsonErrInfo &&
+                                    evaluateReasoningDowngrade(jsonErrInfo.status, jsonErrInfo.body, 'json')) {
+                                    throw new StreamReasoningRetryError();
+                                }
+                                if (jsonErrInfo && (jsonErrInfo.status === 400 || jsonErrInfo.status === 422)) {
+                                    throw new UpstreamError('Upstream returned an error response.', jsonErrInfo.status, false, 0, false);
+                                }
                                 throw new UpstreamError('Upstream returned an error response.');
+                            }
                             return parsedBody;
                         };
-                        let parsed = await readJsonBody(upstream);
+                        let parsed = await readJsonBody(upstream, true);
                         if (format === 'google' && maxLongDecodeHops > 1) {
                             const hops = [parsed];
                             let token = (0, geminiNativeAdapter_1.extractContinuationToken)(parsed);
@@ -1111,6 +1164,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             res.end(JSON.stringify(envelope(routed, cloudEnvelope)));
                         }
                     }
+                    commitPendingRuntimeCap();
                     if (format === 'openai' && !replayOverflow && !signal.aborted)
                         reasoningReplay_1.reasoningReplayCache.record(originalBody, model, [
                             { text: replayReasoning, thought: true },
@@ -1124,6 +1178,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     return;
                 }
                 catch (error) {
+                    if (error instanceof StreamReasoningRetryError) {
+                        attempt -= 1;
+                        continue;
+                    }
                     failure = asUpstreamError(error);
                     if (!loggedHttpError && !signal.aborted) {
                         const errDetail = error instanceof UpstreamError || error instanceof subagentRouting_1.SubagentRoutingError

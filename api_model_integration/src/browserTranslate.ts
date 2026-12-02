@@ -298,6 +298,7 @@ function loadOptionalVendorModule(moduleBasename: string): Record<string, unknow
 
 let vendorAgentModule: Record<string, unknown> | null | undefined;
 let vendorWcvModule: Record<string, unknown> | null | undefined;
+let vendorMcpAppViewsModule: Record<string, unknown> | null | undefined;
 
 function getVendorAgentModule(): Record<string, unknown> | null {
   if (vendorAgentModule === undefined) {
@@ -311,6 +312,13 @@ function getVendorWcvModule(): Record<string, unknown> | null {
     vendorWcvModule = loadOptionalVendorModule('wcvBrowserRegistry');
   }
   return vendorWcvModule;
+}
+
+function getVendorMcpAppViewsModule(): Record<string, unknown> | null {
+  if (vendorMcpAppViewsModule === undefined) {
+    vendorMcpAppViewsModule = loadOptionalVendorModule('mcpAppViews');
+  }
+  return vendorMcpAppViewsModule;
 }
 
 export function isAgentControllingGuest(wcId: number): boolean {
@@ -337,8 +345,23 @@ export function isBrowserGuestWebContents(wc: WebContentsType | null | undefined
   if (!wc) return false;
   try {
     if (typeof wc.isDestroyed === 'function' && wc.isDestroyed()) return false;
+    if (wc.session) {
+      const mcpMod = getVendorMcpAppViewsModule();
+      if (mcpMod && typeof mcpMod.isMcpAppViewSession === 'function') {
+        if ((mcpMod.isMcpAppViewSession as (ses: unknown) => boolean)(wc.session)) {
+          return false;
+        }
+      }
+    }
     const rawStoragePath =
       (typeof wc.session?.getStoragePath === 'function' ? wc.session.getStoragePath() : wc.session?.storagePath) || '';
+    if (typeof rawStoragePath === 'string' && /(?:^|[\\/])agy-mcp-app-[a-zA-Z0-9_-]+/i.test(rawStoragePath)) {
+      return false;
+    }
+    const curUrl = typeof wc.getURL === 'function' ? wc.getURL() : '';
+    if (typeof curUrl === 'string' && /^agy-mcp-app:/i.test(curUrl.trim())) {
+      return false;
+    }
     if (typeof rawStoragePath === 'string' && /hub-browser-[a-zA-Z0-9_-]+/.test(rawStoragePath)) {
       return true;
     }

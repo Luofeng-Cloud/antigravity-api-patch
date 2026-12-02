@@ -232,6 +232,7 @@ function loadOptionalVendorModule(moduleBasename) {
 }
 let vendorAgentModule;
 let vendorWcvModule;
+let vendorMcpAppViewsModule;
 function getVendorAgentModule() {
     if (vendorAgentModule === undefined) {
         vendorAgentModule = loadOptionalVendorModule('guestAgentControl');
@@ -243,6 +244,12 @@ function getVendorWcvModule() {
         vendorWcvModule = loadOptionalVendorModule('wcvBrowserRegistry');
     }
     return vendorWcvModule;
+}
+function getVendorMcpAppViewsModule() {
+    if (vendorMcpAppViewsModule === undefined) {
+        vendorMcpAppViewsModule = loadOptionalVendorModule('mcpAppViews');
+    }
+    return vendorMcpAppViewsModule;
 }
 function isAgentControllingGuest(wcId) {
     try {
@@ -270,7 +277,22 @@ function isBrowserGuestWebContents(wc) {
     try {
         if (typeof wc.isDestroyed === 'function' && wc.isDestroyed())
             return false;
+        if (wc.session) {
+            const mcpMod = getVendorMcpAppViewsModule();
+            if (mcpMod && typeof mcpMod.isMcpAppViewSession === 'function') {
+                if (mcpMod.isMcpAppViewSession(wc.session)) {
+                    return false;
+                }
+            }
+        }
         const rawStoragePath = (typeof wc.session?.getStoragePath === 'function' ? wc.session.getStoragePath() : wc.session?.storagePath) || '';
+        if (typeof rawStoragePath === 'string' && /(?:^|[\\/])agy-mcp-app-[a-zA-Z0-9_-]+/i.test(rawStoragePath)) {
+            return false;
+        }
+        const curUrl = typeof wc.getURL === 'function' ? wc.getURL() : '';
+        if (typeof curUrl === 'string' && /^agy-mcp-app:/i.test(curUrl.trim())) {
+            return false;
+        }
         if (typeof rawStoragePath === 'string' && /hub-browser-[a-zA-Z0-9_-]+/.test(rawStoragePath)) {
             return true;
         }

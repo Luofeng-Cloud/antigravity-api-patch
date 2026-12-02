@@ -1,10 +1,44 @@
 /** Custom-model integration installed alongside the current vendor desktop runtime. */
 import { app, dialog, session } from 'electron';
 import { installBrowserTranslate } from './browserTranslate';
-import { registerCustomModelHandlers } from './customIpc';
-import { getProxyPort, setLanguageServerPortResolver, stopProxy } from './proxy';
+import { configureLiveModelRefresh, registerCustomModelHandlers } from './customIpc';
+import { getProxyPort, markLocalCatalogFastRefresh, setLanguageServerPortResolver, stopProxy } from './proxy';
 
 let installed = false;
+
+function resolveVendorLsCsrfToken(): string | undefined {
+  for (const modPath of ['../languageServer', '../authBootstrap']) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const mod = require(modPath) as {
+        getLsCsrfToken?: () => string | undefined;
+        getActiveLsCsrfToken?: () => string | undefined;
+      };
+      const token = mod.getLsCsrfToken?.() || mod.getActiveLsCsrfToken?.();
+      if (typeof token === 'string' && token.trim()) return token.trim();
+    } catch {
+      /* ignore when vendor runtime module is not present (e.g. isolated unit tests) */
+    }
+  }
+  return undefined;
+}
+
+function resolveVendorLsBaseUrl(): string | undefined {
+  for (const modPath of ['../languageServer', '../authBootstrap']) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const mod = require(modPath) as {
+        getLsBaseUrl?: () => string | undefined;
+        getActiveLsBaseUrl?: () => string | undefined;
+      };
+      const baseUrl = mod.getLsBaseUrl?.() || mod.getActiveLsBaseUrl?.();
+      if (typeof baseUrl === 'string' && baseUrl.trim()) return baseUrl.trim();
+    } catch {
+      /* ignore when vendor runtime module is not present */
+    }
+  }
+  return undefined;
+}
 
 export function install(getLanguageServerPort: () => number): void {
   if (installed) return;
@@ -14,6 +48,17 @@ export function install(getLanguageServerPort: () => number): void {
     app.commandLine.appendSwitch('remote-debugging-port', '0');
   }
   setLanguageServerPortResolver(getLanguageServerPort);
+  if (typeof configureLiveModelRefresh === 'function') {
+    configureLiveModelRefresh({
+      getLsPort: getLanguageServerPort,
+      getLsCsrfToken: resolveVendorLsCsrfToken,
+      getLsBaseUrl: resolveVendorLsBaseUrl,
+      markFastRefresh:
+        typeof markLocalCatalogFastRefresh === 'function'
+          ? (ttlMs?: number) => markLocalCatalogFastRefresh(ttlMs)
+          : undefined,
+    });
+  }
   registerCustomModelHandlers();
   installBrowserTranslate();
 

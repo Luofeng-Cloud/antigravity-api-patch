@@ -108,6 +108,7 @@ function detectModelCapabilities(m, includeDisplayName = true) {
         (m.provider === 'anthropic' ||
             m.provider === 'google' ||
             m.provider === 'gemini' ||
+            m.provider === 'vertex-express' ||
             IMAGE_SUPPORT_PATTERN.test(allNames) ||
             DEEPSEEK_IMAGE_PATTERN.test(allNames));
     return { isThinking, isDeepSeek, isClaude, maxTokens, maxOutputTokens, supportsImages };

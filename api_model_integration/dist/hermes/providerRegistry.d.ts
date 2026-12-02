@@ -22,6 +22,8 @@ export interface HermesProviderDef {
     description?: string;
     staticFallbackModels?: readonly string[];
 }
+export declare const VERTEX_EXPRESS_GLOBAL_TEMPLATE_URL = "https://aiplatform.googleapis.com/v1beta1/projects/<PROJECT_ID>/locations/global/publishers/google";
+export declare function hasUnreplacedUrlPlaceholder(url?: string): boolean;
 export declare const HERMES_PROVIDERS: readonly HermesProviderDef[];
 export declare function normalizeProviderId(raw?: string): string;
 export declare function getHermesProvider(id?: string): HermesProviderDef | undefined;

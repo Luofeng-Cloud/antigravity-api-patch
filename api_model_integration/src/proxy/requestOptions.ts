@@ -358,6 +358,7 @@ export function applyRequestOptionsWithRouting(
             targetEffort,
             'google',
             overrideEffort !== undefined,
+            model.supportedEfforts,
           );
           if (effortResolution.stripped) {
             delete existingThinking.thinkingLevel;
@@ -380,6 +381,7 @@ export function applyRequestOptionsWithRouting(
           targetEffort,
           'google',
           overrideEffort !== undefined,
+          model.supportedEfforts,
         );
         if (effortResolution.stripped) {
           delete existingThinking.thinkingBudget;
@@ -440,6 +442,7 @@ export function applyRequestOptionsWithRouting(
         targetEffort,
         'openai',
         overrideEffort !== undefined,
+        model.supportedEfforts,
       );
       const wireEff = effortResolution.effective ?? targetEffort;
       if (effortResolution.stripped) {
@@ -489,6 +492,7 @@ export function applyRequestOptionsWithRouting(
           targetEffort,
           'anthropic',
           overrideEffort !== undefined,
+          model.supportedEfforts,
         );
         if (effortResolution.stripped) {
           stripReasoningFields(result, 'anthropic');

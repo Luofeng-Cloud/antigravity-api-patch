@@ -314,7 +314,7 @@ function applyRequestOptionsWithRouting(payload, model, format, stream, compacti
             if (isGeminiLevelFamily(bareName)) {
                 delete existingThinking.thinkingBudget;
                 if (targetEffort !== undefined) {
-                    effortResolution = (0, reasoningPolicy_1.resolveEffectiveEffort)(model.provider, externalName, model.apiUrl, targetEffort, 'google', overrideEffort !== undefined);
+                    effortResolution = (0, reasoningPolicy_1.resolveEffectiveEffort)(model.provider, externalName, model.apiUrl, targetEffort, 'google', overrideEffort !== undefined, model.supportedEfforts);
                     if (effortResolution.stripped) {
                         delete existingThinking.thinkingLevel;
                     }
@@ -333,7 +333,7 @@ function applyRequestOptionsWithRouting(payload, model, format, stream, compacti
             }
             else if (targetEffort !== undefined) {
                 delete existingThinking.thinkingLevel;
-                effortResolution = (0, reasoningPolicy_1.resolveEffectiveEffort)(model.provider, externalName, model.apiUrl, targetEffort, 'google', overrideEffort !== undefined);
+                effortResolution = (0, reasoningPolicy_1.resolveEffectiveEffort)(model.provider, externalName, model.apiUrl, targetEffort, 'google', overrideEffort !== undefined, model.supportedEfforts);
                 if (effortResolution.stripped) {
                     delete existingThinking.thinkingBudget;
                 }
@@ -388,7 +388,7 @@ function applyRequestOptionsWithRouting(payload, model, format, stream, compacti
             return { payload: result, ...(effortResolution ? { effortResolution } : {}) };
         }
         if (effectiveCompaction === undefined && format === 'openai' && targetEffort !== undefined) {
-            effortResolution = (0, reasoningPolicy_1.resolveEffectiveEffort)(model.provider, externalName, model.apiUrl, targetEffort, 'openai', overrideEffort !== undefined);
+            effortResolution = (0, reasoningPolicy_1.resolveEffectiveEffort)(model.provider, externalName, model.apiUrl, targetEffort, 'openai', overrideEffort !== undefined, model.supportedEfforts);
             const wireEff = effortResolution.effective ?? targetEffort;
             if (effortResolution.stripped) {
                 stripReasoningFields(result, 'openai');
@@ -432,7 +432,7 @@ function applyRequestOptionsWithRouting(payload, model, format, stream, compacti
             format === 'anthropic' &&
             (model.thinkingBudget !== undefined || targetEffort !== undefined)) {
             if (targetEffort !== undefined) {
-                effortResolution = (0, reasoningPolicy_1.resolveEffectiveEffort)(model.provider, externalName, model.apiUrl, targetEffort, 'anthropic', overrideEffort !== undefined);
+                effortResolution = (0, reasoningPolicy_1.resolveEffectiveEffort)(model.provider, externalName, model.apiUrl, targetEffort, 'anthropic', overrideEffort !== undefined, model.supportedEfforts);
                 if (effortResolution.stripped) {
                     stripReasoningFields(result, 'anthropic');
                 }

@@ -8,10 +8,12 @@ import { parseYaml } from '../hermes/yamlParser';
 import {
   detectApiModeForUrl,
   formatCompactModelDisplayName,
+  hasUnreplacedUrlPlaceholder,
   HERMES_PROVIDERS,
   normalizeProviderId,
   resolveApiFormat,
   SHORT_PROVIDER_TAGS,
+  VERTEX_EXPRESS_GLOBAL_TEMPLATE_URL,
 } from '../hermes/providerRegistry';
 import {
   buildGeminiEndpointUrl,
@@ -27,8 +29,10 @@ import { applyAnthropicThinkingPolicy, getAnthropicMaxOutput } from '../hermes/a
 import { loadHermesModels } from '../hermes/configLoader';
 import {
   deleteCustomProvider,
+  listProviderStates,
   maskSecret,
   saveCustomProvider,
+  saveProviderCredentials,
   serializeYaml,
   toggleProviderModel,
   updateModelConfig,
@@ -399,7 +403,7 @@ describe('Hermes YAML serializer, .env upserter, and model discovery', () => {
     });
     expect(maskSecret('')).toBe('');
     expect(maskSecret('abc')).toBe('****');
-    expect(maskSecret('nvapi-abcdef-3YV')).toBe('nvap...-3YV');
+    expect(maskSecret('nvapi-abcdef-0000')).toBe('nvap...0000');
   });
 
   it('discovers models across OpenAI (with /v1 fallback), Anthropic, Google AI Studio, Vertex fallback, and Ollama', async () => {
@@ -1165,5 +1169,203 @@ providers:
     expect(loaded.models).toHaveLength(1);
     expect(loaded.models[0].timeout).toBe(300_000);
     expect(loaded.models[0].idleTimeout).toBe(180_000);
+  });
+
+  it('parses top-level input_modalities, effort.supported_levels, and model name during OpenAI discovery', async () => {
+    const dir = makeTempDir();
+    const baseUrl = await startMockServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            object: 'list',
+            data: [
+              {
+                id: 'deepseek-flash',
+                name: 'DeepSeek-V4.1-Flash',
+                context_window: 1048576,
+                max_output_tokens: 393216,
+                input_modalities: ['text', 'image'],
+                output_modalities: ['text'],
+                effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
+              },
+              {
+                id: 'custom-reasoner-vision',
+                name: 'Custom Reasoner V2',
+                input_modalities: ['text', 'image'],
+                output_modalities: ['text'],
+                effort: { supported_levels: ['low', 'high'] },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const res = await discoverProviderModels({
+      dataDirectory: dir,
+      scopeKey: 'deepseek',
+      providerId: 'deepseek',
+      baseUrl: `${baseUrl}/v1`,
+      apiKey: 'sk-ds-test',
+      forceRefresh: true,
+    });
+    expect(res.success).toBe(true);
+    expect(res.models.find((m) => m.id === 'deepseek-flash')).toMatchObject({
+      displayName: 'DeepSeek-V4.1-Flash',
+      contextWindow: 1048576,
+      maxOutputTokens: 393216,
+      supportsThinking: true,
+      supportsVision: true,
+      isChatModel: true,
+    });
+    expect(res.models.find((m) => m.id === 'custom-reasoner-vision')).toMatchObject({
+      displayName: 'Custom Reasoner V2',
+      supportsThinking: true,
+      supportsVision: true,
+      isChatModel: true,
+    });
+  });
+
+  it('exposes separate Google AI Studio and Google Vertex Express presets with <PROJECT_ID> guard and legacy coexistence', async () => {
+    expect(HERMES_PROVIDERS.some((p) => p.id === 'gemini' && p.name === 'Google AI Studio')).toBe(true);
+    const vertexPreset = HERMES_PROVIDERS.find((p) => p.id === 'vertex-express');
+    expect(vertexPreset).toBeDefined();
+    expect(vertexPreset?.defaultBaseUrl).toBe(VERTEX_EXPRESS_GLOBAL_TEMPLATE_URL);
+    expect(SHORT_PROVIDER_TAGS['vertex-express']).toBe('Vertex');
+    expect(hasUnreplacedUrlPlaceholder(VERTEX_EXPRESS_GLOBAL_TEMPLATE_URL)).toBe(true);
+    expect(
+      hasUnreplacedUrlPlaceholder(
+        'https://aiplatform.googleapis.com/v1beta1/projects/my-gcp-123/locations/global/publishers/google',
+      ),
+    ).toBe(false);
+
+    const dir = makeTempDir();
+    // Unreplaced <PROJECT_ID> template is rejected cleanly before writing files or calling network
+    expect(() =>
+      saveProviderCredentials(dir, {
+        scopeKey: 'vertex-express',
+        apiKey: 'AQ.DemoVertexKey9999',
+        baseUrl: VERTEX_EXPRESS_GLOBAL_TEMPLATE_URL,
+      }),
+    ).toThrow(/<PROJECT_ID>/);
+
+    const blockedDiscovery = await discoverProviderModels({
+      dataDirectory: dir,
+      scopeKey: 'vertex-express',
+      providerId: 'vertex-express',
+      baseUrl: VERTEX_EXPRESS_GLOBAL_TEMPLATE_URL,
+      apiKey: 'AQ.DemoVertexKey9999',
+      apiMode: 'gemini_native',
+    });
+    expect(blockedDiscovery.success).toBe(false);
+    expect(blockedDiscovery.error).toContain('<PROJECT_ID>');
+
+    // Legacy YAML with vertex_express using provider: gemini + GEMINI_API_KEY/GEMINI_BASE_URL
+    // must keep working while still surfacing a clean, unclaimed Google AI Studio card (GOOGLE_API_KEY).
+    fs.writeFileSync(
+      path.join(dir, '.env'),
+      'GEMINI_API_KEY=AQ.LegacyVertexKey1234\nGEMINI_BASE_URL=https://aiplatform.googleapis.com/v1beta1/projects/demo-proj/locations/global/publishers/google\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'hermes_models.yaml'),
+      [
+        'providers:',
+        '  vertex_express:',
+        '    name: Vertex Express (Gemini)',
+        '    provider: gemini',
+        '    base_url: ${GEMINI_BASE_URL}',
+        '    key_env: GEMINI_API_KEY',
+        '    api_mode: gemini_native',
+        '    models:',
+        '      gemini-4-argon:',
+        '        thinking_levels: [low, medium, high]',
+      ].join('\n'),
+      'utf8',
+    );
+    const states = listProviderStates(dir);
+    const vertexCard = states.find((p) => p.scopeKey === 'vertex_express');
+    const studioCard = states.find((p) => p.scopeKey === 'gemini');
+    expect(vertexCard?.providerId).toBe('vertex-express');
+    expect(vertexCard?.hasApiKey).toBe(true);
+    expect(studioCard).toBeDefined();
+    expect(studioCard?.name).toBe('Google AI Studio');
+    expect(studioCard?.keyEnv).toBe('GOOGLE_API_KEY');
+    expect(studioCard?.hasApiKey).toBe(false);
+    expect(studioCard?.baseUrl).toBe('https://generativelanguage.googleapis.com/v1beta');
+
+    // Saving an AI Studio key must write GOOGLE_API_KEY without clobbering vertex_express's GEMINI_API_KEY
+    saveProviderCredentials(dir, {
+      scopeKey: 'gemini',
+      apiKey: 'AIzaSyDemoStudioKey1234567890',
+    });
+    const envAfter = parseDotEnv(fs.readFileSync(path.join(dir, '.env'), 'utf8'));
+    expect(envAfter.GOOGLE_API_KEY).toBe('AIzaSyDemoStudioKey1234567890');
+    expect(envAfter.GEMINI_API_KEY).toBe('AQ.LegacyVertexKey1234');
+
+    // Overriding Google AI Studio card with a Vertex URL must keep its preset identity & defaultBaseUrl intact
+    const studioOverridden = saveProviderCredentials(dir, {
+      scopeKey: 'gemini',
+      baseUrl: 'https://aiplatform.googleapis.com/v1beta1/projects/demo-proj/locations/global/publishers/google',
+    });
+    expect(studioOverridden?.providerId).toBe('gemini');
+    expect(studioOverridden?.defaultBaseUrl).toBe('https://generativelanguage.googleapis.com/v1beta');
+    expect(studioOverridden?.baseUrl).toBe(
+      'https://aiplatform.googleapis.com/v1beta1/projects/demo-proj/locations/global/publishers/google',
+    );
+    expect(studioOverridden?.isBaseUrlOverridden).toBe(true);
+  });
+
+  it('falls back to static Gemini catalog when Vertex Express /models returns 401 OAuth2-only, while rejecting real auth failures', async () => {
+    const oauthOnlyServer = await startMockServer((_req, res) => {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: {
+            code: 401,
+            message:
+              'API keys are not supported by this API. Expected OAuth2 access token or other authentication credentials that assert a principal.',
+          },
+        }),
+      );
+    });
+    const okFallback = await discoverProviderModels({
+      scopeKey: 'vertex-express',
+      providerId: 'vertex-express',
+      baseUrl: `${oauthOnlyServer}/v1beta1/publishers/google`,
+      apiKey: 'AQ.DemoVertexKey9999',
+      apiMode: 'gemini_native',
+    });
+    expect(okFallback.success).toBe(true);
+    expect(okFallback.usedFallback).toBe(true);
+    expect(okFallback.models.some((m) => m.id === 'gemini-4-argon')).toBe(true);
+    expect(okFallback.models.some((m) => m.id === 'gemini-3.8-flash')).toBe(true);
+
+    // Without an API key, 401 must still fail
+    const missingKey = await discoverProviderModels({
+      scopeKey: 'vertex-express',
+      providerId: 'vertex-express',
+      baseUrl: `${oauthOnlyServer}/v1beta1/publishers/google`,
+      apiKey: '',
+      apiMode: 'gemini_native',
+    });
+    expect(missingKey.success).toBe(false);
+
+    // Real 403 permission denied must still fail loudly
+    const forbiddenServer = await startMockServer((_req, res) => {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 403, message: 'PERMISSION_DENIED: invalid key' } }));
+    });
+    const forbiddenRes = await discoverProviderModels({
+      scopeKey: 'vertex-express',
+      providerId: 'vertex-express',
+      baseUrl: `${forbiddenServer}/v1beta1/publishers/google`,
+      apiKey: 'AIzaWrongSurfaceKey',
+      apiMode: 'gemini_native',
+    });
+    expect(forbiddenRes.success).toBe(false);
   });
 });

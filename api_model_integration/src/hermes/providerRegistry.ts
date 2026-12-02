@@ -62,6 +62,29 @@ const providerDef = (
   ...(staticFallbackModels?.length ? { staticFallbackModels } : {}),
 });
 
+export const VERTEX_EXPRESS_GLOBAL_TEMPLATE_URL =
+  'https://aiplatform.googleapis.com/v1beta1/projects/<PROJECT_ID>/locations/global/publishers/google';
+
+const URL_PLACEHOLDER_RE = /<(?:your[_-]?)?(?:gcp[_-]?)?project[_-]?id>|%3c(?:your[_-]?)?(?:gcp[_-]?)?project[_-]?id%3e/i;
+
+export function hasUnreplacedUrlPlaceholder(url?: string): boolean {
+  return URL_PLACEHOLDER_RE.test((url || '').trim());
+}
+
+const GEMINI_STATIC_MODELS: readonly string[] = [
+  'gemini-4-argon',
+  'gemini-4-carbon',
+  'gemini-4-neon',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.1-pro-preview',
+  'gemini-3-pro-preview',
+  'gemini-3-flash-preview',
+  'gemini-2.5-pro',
+  'gemini-2.5-flash',
+];
+
 export const HERMES_PROVIDERS: readonly HermesProviderDef[] = [
   providerDef(
     'nvidia',
@@ -99,27 +122,27 @@ export const HERMES_PROVIDERS: readonly HermesProviderDef[] = [
   ),
   providerDef(
     'gemini',
-    'Google AI Studio / Vertex Express',
+    'Google AI Studio',
     'https://generativelanguage.googleapis.com/v1beta',
     ['GOOGLE_API_KEY', 'GEMINI_API_KEY'],
     'GEMINI_BASE_URL',
     'gemini_native',
     true,
     undefined,
-    'Google Gemini 原生协议（支持 AI Studio 与 Vertex AI Express AQ. 密钥）',
-    [
-      'gemini-4-argon',
-      'gemini-4-carbon',
-      'gemini-4-neon',
-      'gemini-4-hydrogen',
-      'gemini-3.8-flash',
-      'gemini-3.7-flash',
-      'gemini-3.1-pro-preview',
-      'gemini-3-pro-preview',
-      'gemini-3-flash-preview',
-      'gemini-2.5-pro',
-      'gemini-2.5-flash',
-    ],
+    'Google AI Studio 原生协议（AIzaSy... 密钥，默认官方接口开箱即用）',
+    GEMINI_STATIC_MODELS,
+  ),
+  providerDef(
+    'vertex-express',
+    'Google Vertex Express',
+    VERTEX_EXPRESS_GLOBAL_TEMPLATE_URL,
+    ['VERTEX_EXPRESS_API_KEY', 'VERTEX_AQ_KEY'],
+    'VERTEX_EXPRESS_BASE_URL',
+    'gemini_native',
+    true,
+    undefined,
+    'Vertex AI Express（AQ. 密钥，将 <PROJECT_ID> 替换为 GCP 项目 ID 即可使用 Gemini 4 全系；仅用 3.8-flash 也可改用无项目短地址）',
+    GEMINI_STATIC_MODELS,
   ),
   providerDef(
     'deepseek',
@@ -130,8 +153,8 @@ export const HERMES_PROVIDERS: readonly HermesProviderDef[] = [
     'chat_completions',
     true,
     undefined,
-    'Direct DeepSeek API（V3 / V4 / R1）',
-    ['deepseek-chat', 'deepseek-reasoner'],
+    'Direct DeepSeek API（V4.1-Flash / V4-Pro）',
+    ['deepseek-flash', 'deepseek-v4-pro'],
   ),
   providerDef(
     'anthropic',
@@ -210,7 +233,7 @@ export const HERMES_PROVIDERS: readonly HermesProviderDef[] = [
     true,
     undefined,
     'MiniMax 国际端（Anthropic Messages 兼容）',
-    ['MiniMax-M2.5', 'MiniMax-M2.5-highspeed'],
+    ['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M2.5', 'MiniMax-M2.5-highspeed'],
   ),
   providerDef(
     'minimax-cn',
@@ -222,7 +245,7 @@ export const HERMES_PROVIDERS: readonly HermesProviderDef[] = [
     true,
     undefined,
     'MiniMax 国内端（Anthropic Messages 兼容）',
-    ['MiniMax-M2.5', 'MiniMax-M2.5-highspeed'],
+    ['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M2.5', 'MiniMax-M2.5-highspeed'],
   ),
   providerDef(
     'alibaba',
@@ -312,9 +335,10 @@ const PROVIDER_ALIASES: Record<string, string> = {
   'google-cloudcode': 'gemini',
   'google-ai-studio': 'gemini',
   'google-gemini': 'gemini',
-  vertex: 'gemini',
-  'vertex-ai': 'gemini',
-  'vertex-express': 'gemini',
+  vertex: 'vertex-express',
+  'vertex-ai': 'vertex-express',
+  'vertex-express': 'vertex-express',
+  vertex_express: 'vertex-express',
   mimo: 'xiaomi',
   'xiaomi-mimo': 'xiaomi',
   'deep-seek': 'deepseek',
@@ -427,15 +451,16 @@ export function resolveApiFormat(provider: string, override?: ApiFormat, apiUrl 
   const preset = getHermesProvider(provider);
   if (preset) return apiModeToFormat(preset.apiMode);
   if (normalizeProviderId(provider) === 'anthropic') return 'anthropic';
-  if (normalizeProviderId(provider) === 'gemini') return 'google';
+  const norm = normalizeProviderId(provider);
+  if (norm === 'gemini' || norm === 'vertex-express') return 'google';
   return 'openai';
 }
 
 const THINKING_CANDIDATE_RE =
-  /thinking|reasoner|reasoning|\bo1\b|\bo3\b|\bo4\b|\br1\b|deepseek-(?:r1|v3\.2|v4)|mimo-v2|gemini-(?:2\.5|3|4)|argon|carbon|hydrogen|neon|claude-(?:3\.7|3-7|sonnet-4|opus-4|haiku-4|sonnet-5|opus-5|4|5|fable)|kimi-k[23]|glm-[45]|minimax-m[23]|qwen3|qwq|nemotron-3|gpt-oss|gpt-5|grok-[34]|step-[345]|mistral-large-4/i;
+  /thinking|reasoner|reasoning|\bo1\b|\bo3\b|\bo4\b|\br1\b|deepseek-(?:r1|v3\.2|v4|flash)|mimo-v2|gemini-(?:2\.5|3|4)|argon|carbon|hydrogen|neon|claude-(?:3\.7|3-7|sonnet-4|opus-4|haiku-4|sonnet-5|opus-5|4|5|fable)|kimi-k[23]|glm-[45]|minimax-m[23]|qwen3|qwq|nemotron-3|gpt-oss|gpt-[56]|grok-[34]|step-[345]|mistral-large-4/i;
 
 const VISION_CANDIDATE_RE =
-  /vision|\bvl\b|vlm|claude|gemini|gpt-4o|gpt-4\.1|gpt-5|mimo-v2|kimi-k2\.5|kimi-k3|glm-4v|glm-5|qwen.*vl|pixtral|llava|gemma-?4|minimax-m3/i;
+  /vision|\bvl\b|vlm|claude|gemini|gpt-4o|gpt-4\.1|gpt-[56]|mimo-v2|deepseek-(?:flash|v4)|kimi-k2\.5|kimi-k3|glm-4v|glm-5|qwen.*vl|pixtral|llava|gemma-?4|minimax-m3/i;
 
 export function isThinkingModelCandidate(modelId: string, apiFormat?: ApiFormat): boolean {
   const lower = (modelId || '').toLowerCase();
@@ -457,6 +482,7 @@ export const SHORT_PROVIDER_TAGS: Record<string, string> = {
   'ollama-cloud': 'Ollama',
   ollama: 'Ollama-Local',
   gemini: 'Gemini',
+  'vertex-express': 'Vertex',
   openrouter: 'OR',
   deepseek: 'DS',
   anthropic: 'Claude',

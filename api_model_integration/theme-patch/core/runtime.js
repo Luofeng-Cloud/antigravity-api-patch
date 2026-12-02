@@ -2070,7 +2070,12 @@
   const DICT = Object.assign(Object.create(null), boot.i18nDict || {});
   window.__ag_i18n_dict = DICT;
 
-  const RE_MODEL_BTN_TOOLTIP = /^(?:选择模型|SelectModel)(?:(?:Ctrl|Cmd|⌘|Meta)\+\/)?$/i;
+  const RE_MODEL_BTN_TOOLTIP = /^(?:选择模型|SelectModel)(?:(?:Ctrl|Cmd|⌘|Meta)\+\/)?/i;
+  function isModelSelectorTrigger(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.matches && el.matches('[data-testid="model-selector-trigger"]')) return true;
+    return !!(el.closest && el.closest('[data-testid="model-selector-trigger"]'));
+  }
   function isExpandedSidebarButtonTrigger(el) {
     if (!el || el.nodeType !== 1 || !el.matches) return false;
     if (!el.matches('.agy-button[data-tooltip-id]')) return false;
@@ -2091,13 +2096,16 @@
     }
   }
   function shouldHideTooltip(tt) {
-    const compact = (tt.textContent || '').replace(/\s+/g, '');
-    if (RE_MODEL_BTN_TOOLTIP.test(compact)) return true;
     const described = findTooltipTriggerById(tt.id);
     if (described) {
-      return isExpandedSidebarButtonTrigger(described);
+      return isModelSelectorTrigger(described) || isExpandedSidebarButtonTrigger(described);
     }
+    const compact = (tt.textContent || '').replace(/\s+/g, '');
+    if (RE_MODEL_BTN_TOOLTIP.test(compact)) return true;
     try {
+      if (document.querySelector('[data-testid="model-selector-trigger"]:hover, [data-testid="model-selector-trigger"]:focus-visible')) {
+        return true;
+      }
       const active = document.querySelector(
         '.bg-sidebar .agy-button[data-tooltip-id]:hover, .bg-sidebar .agy-button[data-tooltip-id]:focus-visible'
       );

@@ -46,6 +46,7 @@ export interface CustomModel {
   supportsVision?: boolean;
   supportsThinking?: boolean;
   nativeThinkingLevel?: number;
+  supportedEfforts?: import('./hermes/reasoningPolicy').ReasoningEffortLevel[];
 }
 
 interface GeminiRequestBody {
@@ -80,7 +81,19 @@ const DEFAULT_SHUTDOWN_GRACE_MS = 1500;
 let shutdownGraceMs = DEFAULT_SHUTDOWN_GRACE_MS;
 let cloudCodeRouting: CloudCodeRouting | undefined;
 let lastNativeCloudCodeCatalog: Record<string, unknown> | undefined;
+let localCatalogFastRefreshUntil = 0;
 const upstreamRequests = new Set<http.ClientRequest>();
+
+/**
+ * Allow the next `/v1internal:fetchAvailableModels` request within `ttlMs` to merge
+ * updated local Hermes models onto the already-cached native Cloud Code catalog without
+ * waiting for an upstream round-trip. Falls back to normal upstream forwarding when no
+ * cached native catalog exists yet.
+ */
+export function markLocalCatalogFastRefresh(ttlMs = 10_000): void {
+  const bounded = Number.isFinite(ttlMs) ? Math.max(0, Math.min(30_000, Math.floor(ttlMs))) : 10_000;
+  localCatalogFastRefreshUntil = bounded > 0 ? Date.now() + bounded : 0;
+}
 
 function trackUpstream(request: http.ClientRequest): void {
   upstreamRequests.add(request);
@@ -1511,6 +1524,16 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
     // 1. Intercept /v1internal:fetchAvailableModels
     if (req.url!.includes('/v1internal:fetchAvailableModels')) {
       log.info('[Proxy] Intercepting fetchAvailableModels request');
+      if (localCatalogFastRefreshUntil > Date.now()) {
+        const cachedNative = getCachedNativeCatalog();
+        if (cachedNative) {
+          localCatalogFastRefreshUntil = 0;
+          log.info('[Proxy] Fast-refreshing model catalog from cached native catalog + latest local Hermes models');
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(customCloudCodeCatalog(cachedNative)));
+          return;
+        }
+      }
       const routing = cloudCodeRouting;
       if (!routing) {
         forwardCloudCodeCatalog(req, res, fullBody, 'https://daily-cloudcode-pa.googleapis.com');
@@ -1851,6 +1874,7 @@ export function stopProxy(): Promise<void> {
     stopCustomRequests();
     cloudCodeRouting?.clear();
     lastNativeCloudCodeCatalog = undefined;
+    localCatalogFastRefreshUntil = 0;
     if (server) {
       const closingServer = server;
       await new Promise<void>((resolve) => {

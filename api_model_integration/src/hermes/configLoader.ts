@@ -29,6 +29,13 @@ import {
 import { parseYaml } from './yamlParser';
 import { getGeminiVersion, normalizeGeminiBaseUrl } from './geminiNativeAdapter';
 import { getAnthropicMaxOutput } from './anthropicAdapter';
+import { lookupCachedSupportedEfforts } from './modelDiscovery';
+import {
+  configureReasoningPolicyStorage,
+  EFFORT_LADDER,
+  normalizeEffortToken,
+  type ReasoningEffortLevel,
+} from './reasoningPolicy';
 
 export interface RedactedHermesModel {
   name: string;
@@ -271,6 +278,7 @@ export function parseThinkingLevels(raw: unknown): ParsedThinkingLevels {
 }
 
 interface BuildModelArgs {
+  dataDirectory: string;
   scopeKey: string;
   modelKey: string;
   externalModelName: string;
@@ -284,8 +292,21 @@ interface BuildModelArgs {
   source: 'model' | 'providers' | 'custom_providers';
 }
 
+function parseExplicitSupportedEfforts(raw: unknown): ReasoningEffortLevel[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const set = new Set<ReasoningEffortLevel>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const tok = normalizeEffortToken(item);
+    if (tok) set.add(tok);
+  }
+  const out = EFFORT_LADDER.filter((lvl) => set.has(lvl));
+  return out.length > 0 ? out : undefined;
+}
+
 function buildCustomModels(args: BuildModelArgs): Array<{ model: CustomModel; redacted: RedactedHermesModel }> {
   const {
+    dataDirectory,
     scopeKey,
     modelKey,
     externalModelName,
@@ -304,6 +325,9 @@ function buildCustomModels(args: BuildModelArgs): Array<{ model: CustomModel; re
   const apiMode: HermesApiMode = explicitApiMode || detectedMode || preset?.apiMode || 'chat_completions';
   const apiFormat = apiModeToFormat(apiMode);
   const normalizedUrl = apiFormat === 'google' ? normalizeGeminiBaseUrl(apiUrl) : apiUrl.replace(/\/+$/, '');
+  const supportedEfforts =
+    parseExplicitSupportedEfforts(entryOverrides.supported_efforts ?? entryOverrides.supportedEfforts) ??
+    lookupCachedSupportedEfforts(dataDirectory, normalizedUrl, externalModelName);
 
   const inferred = inferDefaultsForModel(externalModelName, apiFormat);
   const contextWindow =
@@ -431,6 +455,7 @@ function buildCustomModels(args: BuildModelArgs): Array<{ model: CustomModel; re
       ...(opts.budget !== undefined ? { thinkingBudget: opts.budget } : {}),
       ...(opts.supportsThinking !== undefined ? { supportsThinking: opts.supportsThinking } : {}),
       ...(opts.nativeThinkingLevel !== undefined ? { nativeThinkingLevel: opts.nativeThinkingLevel } : {}),
+      ...(supportedEfforts ? { supportedEfforts } : {}),
       ...(supportsVision !== undefined ? { supportsVision } : {}),
       ...(timeout !== undefined ? { timeout: timeout < 1000 ? timeout * 1000 : timeout } : {}),
       ...(idleTimeout !== undefined ? { idleTimeout: idleTimeout < 1000 ? idleTimeout * 1000 : idleTimeout } : {}),
@@ -529,6 +554,7 @@ function buildCustomModels(args: BuildModelArgs): Array<{ model: CustomModel; re
 }
 
 function expandProviderBlock(
+  dataDirectory: string,
   scopeKey: string,
   entry: Record<string, unknown>,
   source: 'providers' | 'custom_providers',
@@ -626,6 +652,7 @@ function expandProviderBlock(
   for (const [modelKey, spec] of collected.entries()) {
     const preserveNamespace = (shortSlugCounts.get(compactModelName(modelKey)) || 0) > 1;
     const variants = buildCustomModels({
+      dataDirectory,
       scopeKey,
       modelKey,
       externalModelName: spec.externalModelName,
@@ -651,6 +678,9 @@ function expandProviderBlock(
 }
 
 export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
+  if (!process.env.VITEST && process.env.NODE_ENV !== 'test') {
+    configureReasoningPolicyStorage(dataDirectory);
+  }
   const { yamlPath, exists: yamlExists } = resolveYamlPath(dataDirectory);
   const envPath = path.join(dataDirectory, '.env');
   const envExists = fs.existsSync(envPath);
@@ -688,6 +718,7 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
     if (defaultModel) {
       const beforeCount = redactedModels.length;
       expandProviderBlock(
+        dataDirectory,
         'primary',
         { ...modelSection, provider: rawProvider, model: defaultModel, name: asString(modelSection.display_name) || 'Default' },
         'providers',
@@ -709,7 +740,7 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
     for (const [providerKey, rawEntry] of Object.entries(providersSection)) {
       const entry = asRecord(rawEntry);
       if (!entry) continue;
-      expandProviderBlock(providerKey, entry, 'providers', dotEnv, warnings, models, redactedModels, seenNames);
+      expandProviderBlock(dataDirectory, providerKey, entry, 'providers', dotEnv, warnings, models, redactedModels, seenNames);
     }
   }
 
@@ -719,7 +750,7 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
       const entry = asRecord(rawEntry);
       if (!entry) return;
       const scopeKey = asString(entry.name) || `custom-${index + 1}`;
-      expandProviderBlock(scopeKey, entry, 'custom_providers', dotEnv, warnings, models, redactedModels, seenNames);
+      expandProviderBlock(dataDirectory, scopeKey, entry, 'custom_providers', dotEnv, warnings, models, redactedModels, seenNames);
     });
   }
 

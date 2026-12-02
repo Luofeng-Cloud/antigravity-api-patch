@@ -6,6 +6,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Luofeng-Cloud/antigravity-api-patch/actions/workflows/ci.yml"><img src="https://github.com/Luofeng-Cloud/antigravity-api-patch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#从源码运行与部署"><img src="https://img.shields.io/badge/Node.js-22.12%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.12 or newer"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache License 2.0"></a>
 </p>
@@ -36,7 +37,7 @@
 
 ## 从源码运行与部署
 
-环境要求：**Node.js 22.12.0+** 与受支持的独立桌面版 **Antigravity**（已验证 `2.33.0`–`2.36.0`）。注入补丁或还原前请先完全关闭 Antigravity 主程序与语言服务器。
+环境要求：**Node.js 22.12.0+** 与受支持的独立桌面版 **Antigravity**（已验证 `2.33.0`–`2.37.0`）。注入补丁或还原前请先完全关闭 Antigravity 主程序与语言服务器。
 
 ```sh
 npm ci --ignore-scripts

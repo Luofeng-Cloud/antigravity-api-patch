@@ -7,6 +7,36 @@ const browserTranslate_1 = require("./browserTranslate");
 const customIpc_1 = require("./customIpc");
 const proxy_1 = require("./proxy");
 let installed = false;
+function resolveVendorLsCsrfToken() {
+    for (const modPath of ['../languageServer', '../authBootstrap']) {
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const mod = require(modPath);
+            const token = mod.getLsCsrfToken?.() || mod.getActiveLsCsrfToken?.();
+            if (typeof token === 'string' && token.trim())
+                return token.trim();
+        }
+        catch {
+            /* ignore when vendor runtime module is not present (e.g. isolated unit tests) */
+        }
+    }
+    return undefined;
+}
+function resolveVendorLsBaseUrl() {
+    for (const modPath of ['../languageServer', '../authBootstrap']) {
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const mod = require(modPath);
+            const baseUrl = mod.getLsBaseUrl?.() || mod.getActiveLsBaseUrl?.();
+            if (typeof baseUrl === 'string' && baseUrl.trim())
+                return baseUrl.trim();
+        }
+        catch {
+            /* ignore when vendor runtime module is not present */
+        }
+    }
+    return undefined;
+}
 function install(getLanguageServerPort) {
     if (installed)
         return;
@@ -16,6 +46,16 @@ function install(getLanguageServerPort) {
         electron_1.app.commandLine.appendSwitch('remote-debugging-port', '0');
     }
     (0, proxy_1.setLanguageServerPortResolver)(getLanguageServerPort);
+    if (typeof customIpc_1.configureLiveModelRefresh === 'function') {
+        (0, customIpc_1.configureLiveModelRefresh)({
+            getLsPort: getLanguageServerPort,
+            getLsCsrfToken: resolveVendorLsCsrfToken,
+            getLsBaseUrl: resolveVendorLsBaseUrl,
+            markFastRefresh: typeof proxy_1.markLocalCatalogFastRefresh === 'function'
+                ? (ttlMs) => (0, proxy_1.markLocalCatalogFastRefresh)(ttlMs)
+                : undefined,
+        });
+    }
     (0, customIpc_1.registerCustomModelHandlers)();
     (0, browserTranslate_1.installBrowserTranslate)();
     // Registered before the vendor's ready callback, without replacing its startup,

@@ -6,6 +6,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Luofeng-Cloud/antigravity-api-patch/actions/workflows/ci.yml"><img src="https://github.com/Luofeng-Cloud/antigravity-api-patch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#run-from-source"><img src="https://img.shields.io/badge/Node.js-22.12%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.12 or newer"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache License 2.0"></a>
 </p>
@@ -36,7 +37,7 @@
 
 ## Run from Source
 
-Requires **Node.js 22.12.0+** and a supported standalone **Antigravity Desktop** installation (`2.33.0`–`2.36.0` verified). Always close Antigravity before deploying or restoring.
+Requires **Node.js 22.12.0+** and a supported standalone **Antigravity Desktop** installation (`2.33.0`–`2.37.0` verified). Always close Antigravity before deploying or restoring.
 
 ```sh
 npm ci --ignore-scripts

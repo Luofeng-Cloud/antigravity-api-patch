@@ -3,12 +3,50 @@
  * Unified 5-level reasoning effort routing policy (Hermes clamp_effort parity)
  * plus runtime HTTP 400/422 downgrade cache for unknown / relay endpoints.
  */
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.EFFORT_DISPLAY_LABEL = exports.UI_THINKING_LEVELS = exports.EFFORT_LADDER = void 0;
 exports.normalizeEffortToken = normalizeEffortToken;
 exports.clampEffort = clampEffort;
+exports.configureReasoningPolicyStorage = configureReasoningPolicyStorage;
+exports.setDiscoveredModelEfforts = setDiscoveredModelEfforts;
+exports.syncDiscoveredModelEfforts = syncDiscoveredModelEfforts;
+exports.getDiscoveredModelEfforts = getDiscoveredModelEfforts;
 exports.getRuntimeEffortCap = getRuntimeEffortCap;
 exports.recordRuntimeEffortCap = recordRuntimeEffortCap;
+exports.clearRuntimeEffortCapsForUrl = clearRuntimeEffortCapsForUrl;
 exports.clearRuntimeEffortCaps = clearRuntimeEffortCaps;
 exports.levelsUpTo = levelsUpTo;
 exports.resolveEffectiveEffort = resolveEffectiveEffort;
@@ -16,7 +54,13 @@ exports.getProviderEffortRouteMap = getProviderEffortRouteMap;
 exports.isReasoningRejectionError = isReasoningRejectionError;
 exports.parseAllowedEffortsFromError = parseAllowedEffortsFromError;
 exports.computeNextDowngradeAttempt = computeNextDowngradeAttempt;
+exports.extractStreamErrorInfo = extractStreamErrorInfo;
+exports.isAmbiguousGenericBadRequest = isAmbiguousGenericBadRequest;
+exports.computeGenericBadRequestDowngrade = computeGenericBadRequestDowngrade;
 exports.formatEffortRouteNotice = formatEffortRouteNotice;
+const fs = __importStar(require("node:fs"));
+const path = __importStar(require("node:path"));
+const node_crypto_1 = require("node:crypto");
 const providerRegistry_1 = require("./providerRegistry");
 exports.EFFORT_LADDER = [
     'none',
@@ -75,17 +119,178 @@ function clampEffort(requested, supported, overrides) {
     }
     return supported[0] ?? requested;
 }
-// ─── Runtime Learned Downgrade Registry ───────────────────────────────────
+// ─── Runtime Learned Downgrade Registry (with optional disk persistence) ──
 const MAX_RUNTIME_CAP_ENTRIES = 512;
+const RUNTIME_CAP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const RUNTIME_CAPS_FILENAME = 'runtime_effort_caps.json';
+const DISCOVERY_CACHE_FILENAME = 'provider_models_cache.json';
 const runtimeEffortCaps = new Map();
+const discoveredModelEfforts = new Map();
+let runtimeCapsStorageDir;
+function normalizeBaseUrlForKey(apiUrl) {
+    return (apiUrl || '')
+        .trim()
+        .replace(/\/+$/, '')
+        .replace(/\/v1$/i, '')
+        .toLowerCase();
+}
 function normalizeCapKey(apiUrl, modelName) {
-    const cleanUrl = (apiUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+    const cleanUrl = normalizeBaseUrlForKey(apiUrl);
     const bareModel = (modelName || '').trim().replace(/^models\//i, '').toLowerCase();
     return `${cleanUrl}::${bareModel}`;
 }
+function normalizeEffortList(levels) {
+    if (!Array.isArray(levels))
+        return [];
+    const found = new Set();
+    for (const raw of levels) {
+        if (typeof raw !== 'string')
+            continue;
+        const token = normalizeEffortToken(raw);
+        if (token)
+            found.add(token);
+    }
+    return exports.EFFORT_LADDER.filter((lvl) => found.has(lvl));
+}
+function isRuntimeCapExpired(cap, now = Date.now()) {
+    return typeof cap.updatedAt !== 'number' || now - cap.updatedAt > RUNTIME_CAP_TTL_MS;
+}
+function persistRuntimeCapsToDisk() {
+    if (!runtimeCapsStorageDir)
+        return;
+    try {
+        const now = Date.now();
+        const entries = {};
+        for (const [key, cap] of runtimeEffortCaps.entries()) {
+            if (!isRuntimeCapExpired(cap, now)) {
+                entries[key] = cap;
+            }
+        }
+        const payload = { version: 1, entries };
+        fs.mkdirSync(runtimeCapsStorageDir, { recursive: true, mode: 0o700 });
+        const filename = path.join(runtimeCapsStorageDir, RUNTIME_CAPS_FILENAME);
+        const temp = `${filename}.${(0, node_crypto_1.randomUUID)()}.tmp`;
+        try {
+            fs.writeFileSync(temp, JSON.stringify(payload, null, 2) + '\n', {
+                encoding: 'utf8',
+                mode: 0o600,
+                flag: 'wx',
+            });
+            fs.renameSync(temp, filename);
+        }
+        finally {
+            if (fs.existsSync(temp))
+                fs.unlinkSync(temp);
+        }
+    }
+    catch {
+        /* non-fatal disk persistence failure */
+    }
+}
+function hydrateDiscoveredEffortsFromCache(dataDirectory) {
+    try {
+        const filename = path.join(dataDirectory, DISCOVERY_CACHE_FILENAME);
+        if (!fs.existsSync(filename))
+            return;
+        const parsed = JSON.parse(fs.readFileSync(filename, 'utf8'));
+        const entries = Object.values(parsed?.entries || {}).sort((a, b) => (a?.fetchedAt || 0) - (b?.fetchedAt || 0));
+        for (const entry of entries) {
+            if (!entry?.resolvedBaseUrl || !Array.isArray(entry.models))
+                continue;
+            for (const model of entry.models) {
+                if (!model?.id || !Array.isArray(model.supportedEfforts))
+                    continue;
+                const normalized = normalizeEffortList(model.supportedEfforts);
+                if (normalized.length > 0) {
+                    discoveredModelEfforts.set(normalizeCapKey(entry.resolvedBaseUrl, model.id), normalized);
+                }
+            }
+        }
+    }
+    catch {
+        /* ignore missing or malformed discovery cache */
+    }
+}
+function configureReasoningPolicyStorage(dataDirectory) {
+    const normalized = (dataDirectory || '').trim() || undefined;
+    if (!normalized) {
+        runtimeCapsStorageDir = undefined;
+        return;
+    }
+    if (runtimeCapsStorageDir === normalized)
+        return;
+    runtimeCapsStorageDir = normalized;
+    try {
+        const filename = path.join(normalized, RUNTIME_CAPS_FILENAME);
+        if (fs.existsSync(filename)) {
+            const parsed = JSON.parse(fs.readFileSync(filename, 'utf8'));
+            if (parsed?.version === 1 && parsed.entries && typeof parsed.entries === 'object' && !Array.isArray(parsed.entries)) {
+                const now = Date.now();
+                let pruned = false;
+                for (const [rawKey, cap] of Object.entries(parsed.entries)) {
+                    if (!cap || typeof cap !== 'object')
+                        continue;
+                    if (isRuntimeCapExpired(cap, now)) {
+                        pruned = true;
+                        continue;
+                    }
+                    const sep = rawKey.indexOf('::');
+                    const key = sep >= 0 ? normalizeCapKey(rawKey.slice(0, sep), rawKey.slice(sep + 2)) : rawKey.toLowerCase();
+                    const normalizedAllowed = normalizeEffortList(cap.allowedLevels);
+                    if (!cap.unsupported && normalizedAllowed.length === 0)
+                        continue;
+                    runtimeEffortCaps.set(key, {
+                        ...(cap.unsupported ? { unsupported: true } : { allowedLevels: normalizedAllowed }),
+                        ...(typeof cap.reason === 'string' ? { reason: cap.reason } : {}),
+                        updatedAt: cap.updatedAt,
+                    });
+                }
+                if (pruned)
+                    persistRuntimeCapsToDisk();
+            }
+        }
+    }
+    catch {
+        /* ignore malformed or unreadable persistence file */
+    }
+    hydrateDiscoveredEffortsFromCache(normalized);
+}
+function setDiscoveredModelEfforts(apiUrl, modelName, levels) {
+    if (!apiUrl?.trim() || !modelName?.trim())
+        return;
+    const normalized = normalizeEffortList(levels);
+    const key = normalizeCapKey(apiUrl, modelName);
+    if (normalized.length === 0) {
+        discoveredModelEfforts.delete(key);
+        return;
+    }
+    discoveredModelEfforts.set(key, normalized);
+}
+function syncDiscoveredModelEfforts(apiUrl, models) {
+    if (!apiUrl?.trim())
+        return;
+    for (const model of models) {
+        if (model.supportedEfforts && model.supportedEfforts.length > 0) {
+            setDiscoveredModelEfforts(apiUrl, model.id, model.supportedEfforts);
+        }
+    }
+}
+function getDiscoveredModelEfforts(apiUrl, modelName) {
+    if (!apiUrl?.trim() || !modelName?.trim())
+        return undefined;
+    return discoveredModelEfforts.get(normalizeCapKey(apiUrl, modelName));
+}
 function getRuntimeEffortCap(apiUrl, modelName) {
     const key = normalizeCapKey(apiUrl, modelName);
-    return runtimeEffortCaps.get(key);
+    const cap = runtimeEffortCaps.get(key);
+    if (!cap)
+        return undefined;
+    if (isRuntimeCapExpired(cap)) {
+        runtimeEffortCaps.delete(key);
+        persistRuntimeCapsToDisk();
+        return undefined;
+    }
+    return cap;
 }
 function recordRuntimeEffortCap(apiUrl, modelName, cap) {
     if (!modelName?.trim())
@@ -104,9 +309,28 @@ function recordRuntimeEffortCap(apiUrl, modelName, cap) {
         ...(cap.allowedLevels ? { allowedLevels: exports.EFFORT_LADDER.filter((lvl) => cap.allowedLevels.includes(lvl)) } : {}),
         updatedAt: Date.now(),
     });
+    persistRuntimeCapsToDisk();
+}
+function clearRuntimeEffortCapsForUrl(apiUrl) {
+    const prefix = `${normalizeBaseUrlForKey(apiUrl)}::`;
+    if (prefix === '::')
+        return 0;
+    let removed = 0;
+    for (const key of Array.from(runtimeEffortCaps.keys())) {
+        if (key.startsWith(prefix)) {
+            runtimeEffortCaps.delete(key);
+            removed += 1;
+        }
+    }
+    if (removed > 0)
+        persistRuntimeCapsToDisk();
+    return removed;
 }
 function clearRuntimeEffortCaps() {
     runtimeEffortCaps.clear();
+    discoveredModelEfforts.clear();
+    if (runtimeCapsStorageDir)
+        persistRuntimeCapsToDisk();
 }
 function levelsUpTo(maxEffort) {
     const idx = exports.EFFORT_LADDER.indexOf(maxEffort);
@@ -227,12 +451,13 @@ function matchStaticPolicy(provider, modelName, apiUrl, apiFormat) {
             reason: 'Ollama Cloud 支持 low/medium/high/max（xhigh → max）',
         };
     }
-    if ((prov === 'deepseek' || host === 'api.deepseek.com') && /deepseek[-_.]?v4/i.test(shortModel)) {
+    if ((prov === 'deepseek' || host === 'api.deepseek.com') &&
+        /deepseek[-_.]?(?:v4|flash)/i.test(shortModel)) {
         return {
             wireMode: 'deepseek_v4',
-            supported: ['none', 'low', 'medium', 'high', 'max'],
-            overrides: { xhigh: 'max' },
-            reason: 'DeepSeek V4 支持 low/medium/high/max（xhigh → max）',
+            supported: ['none', 'low', 'high', 'max'],
+            overrides: { medium: 'high', xhigh: 'max' },
+            reason: 'DeepSeek V4/Flash 支持 low/high/max（medium → high，xhigh → max）',
         };
     }
     if (prov === 'zai' || host.includes('z.ai') || host.includes('bigmodel.cn')) {
@@ -282,7 +507,7 @@ function matchStaticPolicy(provider, modelName, apiUrl, apiFormat) {
     // Unknown providers, new models, NVIDIA NIM, or generic relays pass through verbatim.
     return { wireMode: 'reasoning_effort' };
 }
-function resolveEffectiveEffort(provider, modelName, apiUrl, requestedEffort, apiFormat = 'openai', bypassStaticClamp = false) {
+function resolveEffectiveEffort(provider, modelName, apiUrl, requestedEffort, apiFormat = 'openai', bypassStaticClamp = false, discoveredSupportedEfforts) {
     const staticPolicy = matchStaticPolicy(provider, modelName, apiUrl, apiFormat);
     const runtimeCap = getRuntimeEffortCap(apiUrl, modelName);
     if (runtimeCap?.unsupported) {
@@ -295,7 +520,12 @@ function resolveEffectiveEffort(provider, modelName, apiUrl, requestedEffort, ap
             reason: runtimeCap.reason || '接口不支持思考强度参数，已自动剥离',
         };
     }
-    if (!bypassStaticClamp && staticPolicy.adaptiveOnly) {
+    // Priority: runtime-learned cap > vendor /models declared supportedEfforts > static vendor prior > passthrough
+    const rawDiscovered = discoveredSupportedEfforts?.length
+        ? normalizeEffortList(discoveredSupportedEfforts)
+        : getDiscoveredModelEfforts(apiUrl, modelName);
+    const discoveredLevels = rawDiscovered?.length ? rawDiscovered : undefined;
+    if (!bypassStaticClamp && staticPolicy.adaptiveOnly && !discoveredLevels) {
         const active = requestedEffort !== 'none';
         return {
             requested: requestedEffort,
@@ -308,40 +538,68 @@ function resolveEffectiveEffort(provider, modelName, apiUrl, requestedEffort, ap
             ...(active && staticPolicy.reason ? { reason: staticPolicy.reason } : {}),
         };
     }
-    const staticEffective = !bypassStaticClamp && staticPolicy.supported
-        ? clampEffort(requestedEffort, staticPolicy.supported, staticPolicy.overrides)
-        : requestedEffort;
-    const staticRedirected = staticEffective !== requestedEffort;
+    let baseEffective = requestedEffort;
+    let baseSource = 'passthrough';
+    let baseReason;
+    let baseSupported;
+    if (!bypassStaticClamp && discoveredLevels) {
+        const effectiveSupported = requestedEffort === 'none' && !discoveredLevels.includes('none')
+            ? ['none', ...discoveredLevels]
+            : discoveredLevels;
+        const compatibleOverrides = {};
+        if (staticPolicy.overrides) {
+            for (const [reqKey, targetVal] of Object.entries(staticPolicy.overrides)) {
+                if (targetVal && effectiveSupported.includes(targetVal)) {
+                    compatibleOverrides[reqKey] = targetVal;
+                }
+            }
+        }
+        baseEffective = clampEffort(requestedEffort, effectiveSupported, compatibleOverrides);
+        baseSupported = discoveredLevels;
+        if (baseEffective !== requestedEffort) {
+            baseSource = 'discovered';
+            baseReason = `厂商接口声明支持 ${discoveredLevels.join('/')}`;
+        }
+    }
+    else if (!bypassStaticClamp && staticPolicy.supported) {
+        baseEffective = clampEffort(requestedEffort, staticPolicy.supported, staticPolicy.overrides);
+        baseSupported = staticPolicy.supported;
+        if (baseEffective !== requestedEffort) {
+            baseSource = 'static';
+            baseReason = staticPolicy.reason;
+        }
+    }
+    const baseRedirected = baseEffective !== requestedEffort;
     if (!bypassStaticClamp && runtimeCap?.allowedLevels?.length) {
-        const runtimeEffective = clampEffort(staticEffective, runtimeCap.allowedLevels);
-        const runtimeChanged = runtimeEffective !== staticEffective;
+        const runtimeEffective = clampEffort(baseEffective, runtimeCap.allowedLevels);
+        const runtimeChanged = runtimeEffective !== baseEffective;
         const totalRedirected = runtimeEffective !== requestedEffort;
         return {
             requested: requestedEffort,
             effective: runtimeEffective,
             stripped: false,
             redirected: totalRedirected,
-            source: !totalRedirected ? 'passthrough' : runtimeChanged || !staticRedirected ? 'runtime' : 'static',
+            source: !totalRedirected ? 'passthrough' : runtimeChanged || !baseRedirected ? 'runtime' : baseSource,
             wireMode: staticPolicy.wireMode,
-            ...(!totalRedirected ? {} : { reason: runtimeChanged || !staticRedirected ? runtimeCap.reason : staticPolicy.reason }),
+            ...(!totalRedirected ? {} : { reason: runtimeChanged || !baseRedirected ? runtimeCap.reason : baseReason }),
             supportedLevels: runtimeCap.allowedLevels,
         };
     }
     return {
         requested: requestedEffort,
-        effective: staticEffective,
+        effective: baseEffective,
         stripped: false,
-        redirected: staticRedirected,
-        source: staticRedirected ? 'static' : 'passthrough',
+        redirected: baseRedirected,
+        source: baseRedirected ? baseSource : 'passthrough',
         wireMode: staticPolicy.wireMode,
-        ...(staticRedirected && staticPolicy.reason ? { reason: staticPolicy.reason } : {}),
-        ...(!bypassStaticClamp && staticPolicy.supported ? { supportedLevels: staticPolicy.supported } : {}),
+        ...(baseRedirected && baseReason ? { reason: baseReason } : {}),
+        ...(baseSupported ? { supportedLevels: baseSupported } : {}),
     };
 }
-function getProviderEffortRouteMap(provider, modelName, apiUrl, apiFormat = 'openai') {
+function getProviderEffortRouteMap(provider, modelName, apiUrl, apiFormat = 'openai', discoveredSupportedEfforts) {
     const out = {};
     for (const lvl of exports.UI_THINKING_LEVELS) {
-        const res = resolveEffectiveEffort(provider, modelName, apiUrl, lvl, apiFormat);
+        const res = resolveEffectiveEffort(provider, modelName, apiUrl, lvl, apiFormat, false, discoveredSupportedEfforts);
         let badgeText;
         if (res.stripped) {
             badgeText = '→ 默认';
@@ -471,6 +729,86 @@ function computeNextDowngradeAttempt(current, errorBody) {
     const stepIdx = STEP_DOWN_LADDER.indexOf(current);
     if (stepIdx > 0) {
         return { nextEffort: STEP_DOWN_LADDER[stepIdx - 1], strip: false };
+    }
+    return { strip: true };
+}
+const NON_REASONING_ERROR_RE = /\b(?:thought[_\s-]*signature|context[_\s-]*(?:length|window)|maximum\s+context|too\s+many\s+tokens|token\s+limit|prompt\s+is\s+too\s+long|schema|tools?|functions?|parameters?|properties|images?|vision|multimodal|audio|video|media|mime|api[_\s-]*key|unauthorized|forbidden|authentication|permission|quota|credits?|balance|billing|rate[_\s-]*limit|model[_\s-]*not[_\s-]*found|unknown\s+model|no\s+such\s+model|content[_\s-]*filter|safety|policy|moderation|blocked|messages?|roles?|missing\s+required|json|malformed|syntax|max[_\s-]*tokens|temperature|top[_\s-]*p)\b/i;
+const GENERIC_BAD_REQUEST_RE = /^(?:invalid(?:\s+request|\s+argument|\s+parameter|\s+input|\s+value|\s+payload)?|bad\s+request|unprocessable(?:\s+entity|\s+content)?|validation\s+(?:error|failed)|invalid_request_error|invalid_argument|request\s+is\s+invalid|400\s+bad\s+request)[.!\s]*$/i;
+function parseNumericStatusCode(value) {
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 400 && value <= 599)
+        return value;
+    if (typeof value === 'string' && /^\d{3}$/.test(value.trim())) {
+        const parsed = Number(value.trim());
+        if (parsed >= 400 && parsed <= 599)
+            return parsed;
+    }
+    return undefined;
+}
+/**
+ * Extract status code and JSON body from an in-stream SSE error chunk or HTTP 200 JSON error envelope
+ * (e.g. NVIDIA NIM returning HTTP 200 SSE with `{"error":{"code":400,"type":"invalid_request_error","message":"Invalid request"}}`).
+ */
+function extractStreamErrorInfo(chunk) {
+    if (!chunk || typeof chunk !== 'object')
+        return undefined;
+    const hasError = Boolean(chunk.error) || chunk.type === 'error';
+    if (!hasError)
+        return undefined;
+    const errObj = chunk.error && typeof chunk.error === 'object' && !Array.isArray(chunk.error)
+        ? chunk.error
+        : undefined;
+    const explicitStatus = parseNumericStatusCode(errObj?.code) ??
+        parseNumericStatusCode(errObj?.status) ??
+        parseNumericStatusCode(errObj?.status_code) ??
+        parseNumericStatusCode(errObj?.http_status) ??
+        parseNumericStatusCode(chunk.code) ??
+        parseNumericStatusCode(chunk.status) ??
+        parseNumericStatusCode(chunk.status_code);
+    const errType = String(errObj?.type ?? errObj?.status ?? errObj?.code ?? chunk.code ?? '').toLowerCase();
+    const inferredStatus = explicitStatus ??
+        (/invalid_request|invalid_argument|bad_request|validation_error|unprocessable/.test(errType) ? 400 : 502);
+    return { status: inferredStatus, body: JSON.stringify(chunk) };
+}
+/**
+ * Returns true when an upstream returns a scrubbed/generic HTTP 400/422 (such as NVIDIA NIM's
+ * `code=400 type=invalid_request_error Invalid request`) without naming any specific field or
+ * indicating an unrelated error (auth, quota, context length, tool schema, images, etc.).
+ * Callers may perform a bounded conservative downgrade probe and ONLY commit to cache on success.
+ */
+function isAmbiguousGenericBadRequest(status, errorBody) {
+    if (status !== 400 && status !== 422)
+        return false;
+    const { text, param } = extractErrorDetails(errorBody);
+    const trimmedParam = (param || '').trim();
+    if (trimmedParam && !REASONING_FIELD_RE.test(trimmedParam) && !/\b(?:reasoning|thinking|effort)\b/i.test(trimmedParam)) {
+        return false;
+    }
+    const combined = `${trimmedParam}\n${text}`;
+    if (NON_REASONING_ERROR_RE.test(combined))
+        return false;
+    const cleaned = text.replace(/\s+/g, ' ').trim();
+    if (!cleaned) {
+        return /invalid_request_error|invalid_argument|bad_request/i.test(errorBody);
+    }
+    if (cleaned.length > 160)
+        return false;
+    if (GENERIC_BAD_REQUEST_RE.test(cleaned))
+        return true;
+    if (/invalid_request_error|invalid_argument|bad_request/i.test(errorBody) &&
+        cleaned.length <= 64 &&
+        /\b(?:invalid|bad|unprocessable|rejected|failed)\b/i.test(cleaned)) {
+        return true;
+    }
+    return false;
+}
+/**
+ * Conservative probe step for scrubbed generic 400s:
+ * - Non-standard extended efforts (`max`/`xhigh`) jump straight to classic `high` (1-hop recovery).
+ * - Classic efforts (`high`/`medium`/`low`/`minimal`) probe once with reasoning parameters stripped.
+ */
+function computeGenericBadRequestDowngrade(current) {
+    if (current === 'max' || current === 'xhigh') {
+        return { nextEffort: 'high', strip: false };
     }
     return { strip: true };
 }

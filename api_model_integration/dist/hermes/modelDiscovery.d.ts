@@ -4,6 +4,7 @@
  * Zero runtime dependency on Hermes Agent or Python; never persists raw secrets in cache.
  */
 import { type HermesApiMode } from './providerRegistry';
+import { type ReasoningEffortLevel } from './reasoningPolicy';
 export interface DiscoveredModel {
     id: string;
     displayName?: string;
@@ -12,6 +13,7 @@ export interface DiscoveredModel {
     supportsThinking: boolean;
     supportsVision: boolean;
     isChatModel: boolean;
+    supportedEfforts?: ReasoningEffortLevel[];
     source: 'live' | 'static-fallback';
 }
 export interface DiscoveryResult {
@@ -41,5 +43,6 @@ export interface DiscoverModelsOptions {
 }
 export declare function isNonChatModelId(modelId: string): boolean;
 export declare function readDiscoveryCache(dataDirectory: string, scopeKey: string, baseUrl: string, apiKey?: string, ttlMs?: number): DiscoveryResult | undefined;
+export declare function lookupCachedSupportedEfforts(dataDirectory: string, apiUrl: string, modelId: string): ReasoningEffortLevel[] | undefined;
 export declare function discoverProviderModels(options: DiscoverModelsOptions): Promise<DiscoveryResult>;
 //# sourceMappingURL=modelDiscovery.d.ts.map

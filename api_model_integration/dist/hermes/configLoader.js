@@ -49,6 +49,8 @@ const providerRegistry_1 = require("./providerRegistry");
 const yamlParser_1 = require("./yamlParser");
 const geminiNativeAdapter_1 = require("./geminiNativeAdapter");
 const anthropicAdapter_1 = require("./anthropicAdapter");
+const modelDiscovery_1 = require("./modelDiscovery");
+const reasoningPolicy_1 = require("./reasoningPolicy");
 function asRecord(value) {
     return value && typeof value === 'object' && !Array.isArray(value)
         ? value
@@ -238,13 +240,29 @@ function parseThinkingLevels(raw) {
     }
     return { mode: 'inherit' };
 }
+function parseExplicitSupportedEfforts(raw) {
+    if (!Array.isArray(raw))
+        return undefined;
+    const set = new Set();
+    for (const item of raw) {
+        if (typeof item !== 'string')
+            continue;
+        const tok = (0, reasoningPolicy_1.normalizeEffortToken)(item);
+        if (tok)
+            set.add(tok);
+    }
+    const out = reasoningPolicy_1.EFFORT_LADDER.filter((lvl) => set.has(lvl));
+    return out.length > 0 ? out : undefined;
+}
 function buildCustomModels(args) {
-    const { scopeKey, modelKey, externalModelName, providerId, apiUrl, apiKey, explicitApiMode, entryOverrides, providerDefaults, preserveNamespace, source, } = args;
+    const { dataDirectory, scopeKey, modelKey, externalModelName, providerId, apiUrl, apiKey, explicitApiMode, entryOverrides, providerDefaults, preserveNamespace, source, } = args;
     const detectedMode = (0, providerRegistry_1.detectApiModeForUrl)(apiUrl);
     const preset = (0, providerRegistry_1.getHermesProvider)(providerId);
     const apiMode = explicitApiMode || detectedMode || preset?.apiMode || 'chat_completions';
     const apiFormat = (0, providerRegistry_1.apiModeToFormat)(apiMode);
     const normalizedUrl = apiFormat === 'google' ? (0, geminiNativeAdapter_1.normalizeGeminiBaseUrl)(apiUrl) : apiUrl.replace(/\/+$/, '');
+    const supportedEfforts = parseExplicitSupportedEfforts(entryOverrides.supported_efforts ?? entryOverrides.supportedEfforts) ??
+        (0, modelDiscovery_1.lookupCachedSupportedEfforts)(dataDirectory, normalizedUrl, externalModelName);
     const inferred = inferDefaultsForModel(externalModelName, apiFormat);
     const contextWindow = asPositiveInt(entryOverrides.context_length ?? entryOverrides.contextLength) ??
         asPositiveInt(providerDefaults.context_length ?? providerDefaults.contextLength) ??
@@ -336,6 +354,7 @@ function buildCustomModels(args) {
             ...(opts.budget !== undefined ? { thinkingBudget: opts.budget } : {}),
             ...(opts.supportsThinking !== undefined ? { supportsThinking: opts.supportsThinking } : {}),
             ...(opts.nativeThinkingLevel !== undefined ? { nativeThinkingLevel: opts.nativeThinkingLevel } : {}),
+            ...(supportedEfforts ? { supportedEfforts } : {}),
             ...(supportsVision !== undefined ? { supportsVision } : {}),
             ...(timeout !== undefined ? { timeout: timeout < 1000 ? timeout * 1000 : timeout } : {}),
             ...(idleTimeout !== undefined ? { idleTimeout: idleTimeout < 1000 ? idleTimeout * 1000 : idleTimeout } : {}),
@@ -428,7 +447,7 @@ function buildCustomModels(args) {
         }),
     ];
 }
-function expandProviderBlock(scopeKey, entry, source, dotEnv, warnings, models, redactedModels, seenNames) {
+function expandProviderBlock(dataDirectory, scopeKey, entry, source, dotEnv, warnings, models, redactedModels, seenNames) {
     if (entry.enabled === false)
         return;
     const rawProvider = asString(entry.provider) || scopeKey;
@@ -509,6 +528,7 @@ function expandProviderBlock(scopeKey, entry, source, dotEnv, warnings, models, 
     for (const [modelKey, spec] of collected.entries()) {
         const preserveNamespace = (shortSlugCounts.get((0, providerRegistry_1.compactModelName)(modelKey)) || 0) > 1;
         const variants = buildCustomModels({
+            dataDirectory,
             scopeKey,
             modelKey,
             externalModelName: spec.externalModelName,
@@ -533,6 +553,9 @@ function expandProviderBlock(scopeKey, entry, source, dotEnv, warnings, models, 
     }
 }
 function loadHermesModels(dataDirectory) {
+    if (!process.env.VITEST && process.env.NODE_ENV !== 'test') {
+        (0, reasoningPolicy_1.configureReasoningPolicyStorage)(dataDirectory);
+    }
     const { yamlPath, exists: yamlExists } = resolveYamlPath(dataDirectory);
     const envPath = path.join(dataDirectory, '.env');
     const envExists = fs.existsSync(envPath);
@@ -566,7 +589,7 @@ function loadHermesModels(dataDirectory) {
         const rawProvider = asString(modelSection.provider) || 'custom';
         if (defaultModel) {
             const beforeCount = redactedModels.length;
-            expandProviderBlock('primary', { ...modelSection, provider: rawProvider, model: defaultModel, name: asString(modelSection.display_name) || 'Default' }, 'providers', dotEnv, warnings, models, redactedModels, seenNames);
+            expandProviderBlock(dataDirectory, 'primary', { ...modelSection, provider: rawProvider, model: defaultModel, name: asString(modelSection.display_name) || 'Default' }, 'providers', dotEnv, warnings, models, redactedModels, seenNames);
             for (let i = beforeCount; i < redactedModels.length; i++) {
                 redactedModels[i].source = 'model';
             }
@@ -579,7 +602,7 @@ function loadHermesModels(dataDirectory) {
             const entry = asRecord(rawEntry);
             if (!entry)
                 continue;
-            expandProviderBlock(providerKey, entry, 'providers', dotEnv, warnings, models, redactedModels, seenNames);
+            expandProviderBlock(dataDirectory, providerKey, entry, 'providers', dotEnv, warnings, models, redactedModels, seenNames);
         }
     }
     // 3. `custom_providers:` list
@@ -589,7 +612,7 @@ function loadHermesModels(dataDirectory) {
             if (!entry)
                 return;
             const scopeKey = asString(entry.name) || `custom-${index + 1}`;
-            expandProviderBlock(scopeKey, entry, 'custom_providers', dotEnv, warnings, models, redactedModels, seenNames);
+            expandProviderBlock(dataDirectory, scopeKey, entry, 'custom_providers', dotEnv, warnings, models, redactedModels, seenNames);
         });
     }
     return { dataDirectory, yamlPath, envPath, yamlExists, envExists, models, redactedModels, warnings };

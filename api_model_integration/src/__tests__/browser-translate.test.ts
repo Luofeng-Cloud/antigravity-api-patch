@@ -94,6 +94,42 @@ describe('browserTranslate language detection & URL gating', () => {
         session: { getStoragePath: () => 'C:\\Users\\demo\\AppData\\Roaming\\Antigravity' },
       } as never),
     ).toBe(false);
+
+    // Antigravity 2.37.0+ MCP App views use <webview> with persist:agy-mcp-app-* and agy-mcp-app://h-<id>/;
+    // they must never be treated as built-in browser tabs.
+    expect(isTranslatableUrl('agy-mcp-app://h-12345678/')).toBe(false);
+    expect(
+      isBrowserGuestWebContents({
+        id: 12,
+        isDestroyed: () => false,
+        getType: () => 'webview',
+        getURL: () => '',
+        session: {
+          getStoragePath: () =>
+            'C:\\Users\\demo\\AppData\\Roaming\\Antigravity\\Partitions\\agy-mcp-app-0123456789abcdef0123456789abcdef',
+        },
+      } as never),
+    ).toBe(false);
+    expect(
+      isBrowserGuestWebContents({
+        id: 13,
+        isDestroyed: () => false,
+        getType: () => 'webview',
+        getURL: () => 'agy-mcp-app://h-abcdef01/',
+        session: {},
+      } as never),
+    ).toBe(false);
+    expect(
+      isBrowserGuestWebContents({
+        id: 14,
+        isDestroyed: () => false,
+        getType: () => 'webview',
+        getURL: () => 'https://developer.mozilla.org/en-US/',
+        session: {
+          getStoragePath: () => 'C:\\Users\\demo\\AppData\\Roaming\\Antigravity\\Partitions\\hub-browser-default',
+        },
+      } as never),
+    ).toBe(true);
   });
 });
 

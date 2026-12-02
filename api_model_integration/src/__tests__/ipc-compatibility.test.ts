@@ -247,6 +247,7 @@ describe('standalone Hermes addon', () => {
       'storage:get-custom-models',
       'hermes:get-status',
       'hermes:reload-models',
+      'hermes:sync-live-models',
       'hermes:open-config-file',
       'hermes:get-providers',
       'hermes:save-provider-credentials',

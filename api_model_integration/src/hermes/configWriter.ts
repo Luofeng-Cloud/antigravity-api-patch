@@ -17,8 +17,10 @@ import {
   detectApiModeForUrl,
   formatCompactModelDisplayName,
   getHermesProvider,
+  hasUnreplacedUrlPlaceholder,
   HERMES_PROVIDERS,
   isThinkingModelCandidate,
+  isVertexExpressUrl,
   isVisionModelCandidate,
   normalizeProviderId,
   type HermesApiMode,
@@ -28,8 +30,12 @@ import { normalizeGeminiBaseUrl } from './geminiNativeAdapter';
 import { getEnvPreferDotEnv, hasUsableSecret, loadHermesDotEnv } from './dotenv';
 import { parseYaml } from './yamlParser';
 import { loadHermesModels, parseThinkingLevels, stripTrailingThinkingSuffix } from './configLoader';
-import { readDiscoveryCache, type DiscoveredModel } from './modelDiscovery';
-import { getProviderEffortRouteMap, type EffortRoutePreview } from './reasoningPolicy';
+import { lookupCachedSupportedEfforts, readDiscoveryCache, type DiscoveredModel } from './modelDiscovery';
+import {
+  configureReasoningPolicyStorage,
+  getProviderEffortRouteMap,
+  type EffortRoutePreview,
+} from './reasoningPolicy';
 
 export type LogicalThinkingMode = 'multi' | 'fixed' | 'off';
 
@@ -371,12 +377,50 @@ function pickStringRecord(raw: unknown): Record<string, string> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+const UNREPLACED_PROJECT_ID_ERROR =
+  '请先将 Base URL 中的 <PROJECT_ID> 替换为你的 GCP 项目 ID（若仅使用 gemini-3.8-flash，也可改用 https://aiplatform.googleapis.com/v1beta1/publishers/google）。';
+
+function inferBuiltinProviderId(scopeKey: string, entry?: Record<string, unknown>, resolvedUrl = ''): string {
+  const rawProvider = asString(entry?.provider) || scopeKey;
+  const normalized = normalizeProviderId(rawProvider) || 'custom';
+  if (
+    normalized === 'gemini' &&
+    scopeKey.trim().toLowerCase() !== 'gemini' &&
+    (isVertexExpressUrl(resolvedUrl) || /vertex/i.test(scopeKey) || /vertex/i.test(asString(entry?.name)))
+  ) {
+    return 'vertex-express';
+  }
+  return normalized;
+}
+
+function collectClaimedEnvs(
+  doc: Record<string, unknown>,
+  excludeScopeKey?: string,
+): { claimedKeyEnvs: Set<string>; claimedBaseEnvs: Set<string> } {
+  const claimedKeyEnvs = new Set<string>();
+  const claimedBaseEnvs = new Set<string>();
+  const providersMap = asRecord(doc.providers);
+  if (!providersMap) return { claimedKeyEnvs, claimedBaseEnvs };
+  for (const [k, rawEntry] of Object.entries(providersMap)) {
+    if (excludeScopeKey && k === excludeScopeKey) continue;
+    const entry = asRecord(rawEntry);
+    if (!entry) continue;
+    const explicitKeyEnv = asString(entry.key_env ?? entry.api_key_env ?? entry.apiKeyEnv);
+    if (explicitKeyEnv) claimedKeyEnvs.add(explicitKeyEnv);
+    const rawBase = asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api);
+    const envRef = rawBase.match(/^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/);
+    if (envRef) claimedBaseEnvs.add(envRef[1]);
+  }
+  return { claimedKeyEnvs, claimedBaseEnvs };
+}
+
 function resolveKeyEnvForProvider(
   scopeKey: string,
   providerId: string,
   entry: Record<string, unknown> | undefined,
   dotEnv: Record<string, string>,
   isCustom = false,
+  claimedKeyEnvs?: ReadonlySet<string>,
 ): { keyEnv: string; secret: string } {
   const inline = entry ? asString(entry.api_key ?? entry.apiKey) : '';
   const explicitEnv = entry ? asString(entry.key_env ?? entry.api_key_env ?? entry.apiKeyEnv) : '';
@@ -389,12 +433,16 @@ function resolveKeyEnvForProvider(
   }
   const preset = getHermesProvider(providerId);
   if (preset) {
-    for (const candidate of preset.apiKeyEnvVars) {
+    const unclaimed = claimedKeyEnvs?.size
+      ? preset.apiKeyEnvVars.filter((candidate) => !claimedKeyEnvs.has(candidate))
+      : preset.apiKeyEnvVars;
+    const candidates = unclaimed.length > 0 ? unclaimed : preset.apiKeyEnvVars;
+    for (const candidate of candidates) {
       const val = getEnvPreferDotEnv(candidate, dotEnv);
       if (hasUsableSecret(val)) return { keyEnv: candidate, secret: val };
     }
     return {
-      keyEnv: preset.apiKeyEnvVars[0] || (isCustom ? customKeyEnvName(scopeKey) : 'OPENAI_API_KEY'),
+      keyEnv: candidates[0] || (isCustom ? customKeyEnvName(scopeKey) : 'OPENAI_API_KEY'),
       secret: hasUsableSecret(inline) ? inline : '',
     };
   }
@@ -438,6 +486,7 @@ function normalizeModelsObject(rawModels: unknown, defaultModel?: string): Recor
 }
 
 function summarizeSelectedModel(
+  dataDirectory: string,
   modelKey: string,
   meta: Record<string, unknown>,
   entry: Record<string, unknown>,
@@ -531,6 +580,7 @@ function summarizeSelectedModel(
 
   const normalizedBaseUrl =
     format === 'google' ? normalizeGeminiBaseUrl(baseUrl) : (baseUrl || '').trim().replace(/\/+$/, '');
+  const discoveredEfforts = lookupCachedSupportedEfforts(dataDirectory, normalizedBaseUrl, externalModelName);
 
   return {
     modelKey,
@@ -550,7 +600,7 @@ function summarizeSelectedModel(
     thinkingLevels,
     ...(fixedEffort ? { fixedEffort } : {}),
     variantCount,
-    effortRoutes: getProviderEffortRouteMap(providerId, externalModelName, normalizedBaseUrl, format),
+    effortRoutes: getProviderEffortRouteMap(providerId, externalModelName, normalizedBaseUrl, format, discoveredEfforts),
   };
 }
 
@@ -561,14 +611,14 @@ function buildStateFromEntry(
   isCustom: boolean,
   dotEnv: Record<string, string>,
 ): ProviderUiState {
-  const rawProvider = asString(entry.provider) || scopeKey;
-  const providerId = normalizeProviderId(rawProvider) || 'custom';
+  const rawYamlUrl = asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api);
+  const expandedYamlUrl = expandEnvRefs(rawYamlUrl, dotEnv);
+  const providerId = inferBuiltinProviderId(scopeKey, entry, expandedYamlUrl);
   const preset = getHermesProvider(providerId);
   const { keyEnv, secret } = resolveKeyEnvForProvider(scopeKey, providerId, entry, dotEnv, isCustom);
 
   const presetBaseOverride = preset?.baseUrlEnvVar ? getEnvPreferDotEnv(preset.baseUrlEnvVar, dotEnv) : '';
-  const rawYamlUrl = asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api);
-  const resolvedUrl = expandEnvRefs(rawYamlUrl, dotEnv) || presetBaseOverride || preset?.defaultBaseUrl || '';
+  const resolvedUrl = expandedYamlUrl || presetBaseOverride || preset?.defaultBaseUrl || '';
   const defaultBaseUrl = preset?.defaultBaseUrl || '';
   const apiMode: HermesApiMode =
     canonicalApiMode(asString(entry.api_mode ?? entry.apiMode)) ||
@@ -589,6 +639,7 @@ function buildStateFromEntry(
   }
   const selectedModels: SelectedModelState[] = activeEntries.map(([modelKey, meta]) =>
     summarizeSelectedModel(
+      dataDirectory,
       modelKey,
       meta,
       entry,
@@ -628,6 +679,9 @@ function buildStateFromEntry(
 }
 
 export function listProviderStates(dataDirectory: string): ProviderUiState[] {
+  if (!process.env.VITEST && process.env.NODE_ENV !== 'test') {
+    configureReasoningPolicyStorage(dataDirectory);
+  }
   const dotEnv = loadHermesDotEnv(dataDirectory);
   const { doc } = resolveWritableYamlPath(dataDirectory);
   const results: ProviderUiState[] = [];
@@ -656,12 +710,17 @@ export function listProviderStates(dataDirectory: string): ProviderUiState[] {
     });
   }
 
+  const { claimedKeyEnvs, claimedBaseEnvs } = collectClaimedEnvs(doc);
+
   const remainingBuiltins: ProviderUiState[] = [];
   for (const preset of HERMES_PROVIDERS) {
     if (preset.id === 'custom') continue;
     if (coveredBuiltinIds.has(preset.id) || seenScopes.has(preset.id)) continue;
-    const { keyEnv, secret } = resolveKeyEnvForProvider(preset.id, preset.id, undefined, dotEnv, false);
-    const envBase = preset.baseUrlEnvVar ? getEnvPreferDotEnv(preset.baseUrlEnvVar, dotEnv) : '';
+    const { keyEnv, secret } = resolveKeyEnvForProvider(preset.id, preset.id, undefined, dotEnv, false, claimedKeyEnvs);
+    const envBase =
+      preset.baseUrlEnvVar && !claimedBaseEnvs.has(preset.baseUrlEnvVar)
+        ? getEnvPreferDotEnv(preset.baseUrlEnvVar, dotEnv)
+        : '';
     const effectiveUrl = envBase || preset.defaultBaseUrl;
     const cache = effectiveUrl ? readDiscoveryCache(dataDirectory, preset.id, effectiveUrl, secret) : undefined;
     remainingBuiltins.push({
@@ -713,11 +772,15 @@ export function resolveProviderSecretForDiscovery(
     entry = doc.custom_providers.map(asRecord).find((item) => item && asString(item.name) === scopeKey);
   }
 
-  const providerId = normalizeProviderId(entry ? asString(entry.provider) || scopeKey : scopeKey) || 'custom';
-  const preset = getHermesProvider(providerId);
-  const { secret } = resolveKeyEnvForProvider(scopeKey, providerId, entry, dotEnv, isCustom);
-  const envBase = preset?.baseUrlEnvVar ? getEnvPreferDotEnv(preset.baseUrlEnvVar, dotEnv) : '';
   const rawYamlUrl = entry ? expandEnvRefs(asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api), dotEnv) : '';
+  const providerId = inferBuiltinProviderId(scopeKey, entry, rawYamlUrl);
+  const preset = getHermesProvider(providerId);
+  const { claimedKeyEnvs, claimedBaseEnvs } = collectClaimedEnvs(doc, scopeKey);
+  const { secret } = resolveKeyEnvForProvider(scopeKey, providerId, entry, dotEnv, isCustom, claimedKeyEnvs);
+  const envBase =
+    preset?.baseUrlEnvVar && !claimedBaseEnvs.has(preset.baseUrlEnvVar)
+      ? getEnvPreferDotEnv(preset.baseUrlEnvVar, dotEnv)
+      : '';
   const baseUrl = rawYamlUrl || envBase || preset?.defaultBaseUrl || '';
   const apiMode: HermesApiMode =
     (entry ? canonicalApiMode(asString(entry.api_mode ?? entry.apiMode)) : undefined) ||
@@ -772,7 +835,8 @@ function locateOrCreateProviderEntry(
 
   const providerId = normalizeProviderId(scopeKey) || 'custom';
   const preset = getHermesProvider(providerId);
-  const { keyEnv } = resolveKeyEnvForProvider(scopeKey, providerId, undefined, dotEnv, false);
+  const { claimedKeyEnvs } = collectClaimedEnvs(doc, scopeKey);
+  const { keyEnv } = resolveKeyEnvForProvider(scopeKey, providerId, undefined, dotEnv, false, claimedKeyEnvs);
   const created: Record<string, unknown> = {
     name: preset?.name || scopeKey,
     ...(providerId !== scopeKey ? { provider: providerId } : {}),
@@ -814,17 +878,48 @@ export function saveProviderCredentials(dataDirectory: string, input: SaveCreden
       : !asRecord(asRecord(doc.providers)?.[scopeKey]) &&
         Array.isArray(doc.custom_providers) &&
         doc.custom_providers.some((item) => asString(asRecord(item)?.name) === scopeKey);
+  const { claimedKeyEnvs, claimedBaseEnvs } = collectClaimedEnvs(doc, scopeKey);
   const { entry } = locateOrCreateProviderEntry(doc, scopeKey, isCustom, dotEnv);
 
-  const providerId = normalizeProviderId(input.providerId || asString(entry.provider) || scopeKey) || 'custom';
+  const rawExistingUrl = expandEnvRefs(asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api), dotEnv);
+  const providerId = input.providerId
+    ? normalizeProviderId(input.providerId) || 'custom'
+    : inferBuiltinProviderId(scopeKey, entry, input.baseUrl?.trim() || rawExistingUrl);
   const preset = getHermesProvider(providerId);
-  const { keyEnv, secret: existingSecret } = resolveKeyEnvForProvider(scopeKey, providerId, entry, dotEnv, isCustom);
+  const { keyEnv, secret: existingSecret } = resolveKeyEnvForProvider(
+    scopeKey,
+    providerId,
+    entry,
+    dotEnv,
+    isCustom,
+    claimedKeyEnvs,
+  );
+
+  if (input.baseUrl !== undefined) {
+    const cleanUrl = input.baseUrl.trim().replace(/\/+$/, '');
+    if (cleanUrl) {
+      if (hasUnreplacedUrlPlaceholder(cleanUrl)) {
+        throw new Error(UNREPLACED_PROJECT_ID_ERROR);
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(cleanUrl);
+      } catch {
+        throw new Error(`Base URL 格式无效: ${cleanUrl}`);
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Base URL 仅支持 http 或 https 协议。');
+      }
+    }
+  }
 
   const envUpdates: Record<string, string | null> = {};
   if (input.clearApiKey) {
     envUpdates[keyEnv] = null;
     for (const candidateEnv of preset?.apiKeyEnvVars || []) {
-      envUpdates[candidateEnv] = null;
+      if (!claimedKeyEnvs.has(candidateEnv)) {
+        envUpdates[candidateEnv] = null;
+      }
     }
     delete entry.api_key;
     delete entry.apiKey;
@@ -850,17 +945,6 @@ export function saveProviderCredentials(dataDirectory: string, input: SaveCreden
 
   if (input.baseUrl !== undefined) {
     const cleanUrl = input.baseUrl.trim().replace(/\/+$/, '');
-    if (cleanUrl) {
-      let parsed: URL;
-      try {
-        parsed = new URL(cleanUrl);
-      } catch {
-        throw new Error(`Base URL 格式无效: ${cleanUrl}`);
-      }
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        throw new Error('Base URL 仅支持 http 或 https 协议。');
-      }
-    }
 
     const rawYamlUrl = asString(entry.base_url);
     const envMatch = rawYamlUrl.match(/^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/);
@@ -874,7 +958,7 @@ export function saveProviderCredentials(dataDirectory: string, input: SaveCreden
         else delete entry.base_url;
       }
     } else {
-      if (preset?.baseUrlEnvVar) {
+      if (preset?.baseUrlEnvVar && !claimedBaseEnvs.has(preset.baseUrlEnvVar)) {
         if (cleanUrl && cleanUrl.toLowerCase() !== preset.defaultBaseUrl.replace(/\/+$/, '').toLowerCase()) {
           envUpdates[preset.baseUrlEnvVar] = cleanUrl;
         } else {
@@ -926,6 +1010,7 @@ export function saveCustomProvider(dataDirectory: string, input: SaveCustomProvi
   const baseUrl = asString(input.baseUrl).replace(/\/+$/, '');
   if (!name) throw new Error('请输入自定义节点名称。');
   if (!baseUrl) throw new Error('请输入接口 Base URL。');
+  if (hasUnreplacedUrlPlaceholder(baseUrl)) throw new Error(UNREPLACED_PROJECT_ID_ERROR);
   let parsed: URL;
   try {
     parsed = new URL(baseUrl);
@@ -1049,6 +1134,10 @@ export function toggleProviderModel(dataDirectory: string, input: ToggleModelInp
     entry.models = modelsMap;
     writeYamlDoc(yamlPath, doc, header);
     return listProviderStates(dataDirectory).find((p) => p.scopeKey === scopeKey && p.isCustom === isCustom);
+  }
+
+  if (hasUnreplacedUrlPlaceholder(effectiveUrl)) {
+    throw new Error(UNREPLACED_PROJECT_ID_ERROR);
   }
 
   const existingMeta = modelsMap[modelId] || {};

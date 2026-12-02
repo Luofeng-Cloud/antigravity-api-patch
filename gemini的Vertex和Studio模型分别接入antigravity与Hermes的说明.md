@@ -26,18 +26,14 @@
 
 ### 方式一：通过设置页可视化配置（推荐）
 
-打开 Antigravity **设置 → 模型与用量 → Hermes 模型接入 →「提供方与密钥」**：
+打开 Antigravity **设置 → 模型与用量 → Hermes 模型接入 →「提供方与密钥」**，补丁已直接内置两张独立卡片，可单独启用也可同时共存：
 
-1. **单渠道使用（仅接 Vertex Express 或仅接 AI Studio）**
-   - 展开内置预设 **`Google AI Studio / Vertex Express`**（`gemini`）：
-     - 若用 **Vertex Express**：填入 `AQ.` 开头的密钥，并将 **Base URL 覆盖** 设为 `https://aiplatform.googleapis.com/v1beta1/publishers/google`（或你自己的 `.../projects/<YOUR_GCP_PROJECT_ID>/locations/global/publishers/google`）。
-     - 若用 **AI Studio**：填入 `AIzaSy...` 密钥，保留默认 Base URL `https://generativelanguage.googleapis.com/v1beta`。
-   - 点击 **「识别所有模型」**，勾选所需模型（或针对未开放 `/models` 列举的 Vertex Express 端点，直接从内置清单勾选或在下方「手动添加模型 ID」填入 `gemini-4-argon` / `gemini-4-carbon` / `gemini-4-neon` / `gemini-4-hydrogen`）。
+1. **Google AI Studio（`gemini` 卡片）**
+   - 默认地址已自动填好 `https://generativelanguage.googleapis.com/v1beta`，直接粘贴 `AIzaSy...` 密钥并点击 **「识别所有模型」** 勾选模型即可（密钥存入 `GOOGLE_API_KEY` / `GEMINI_API_KEY`）。
 
-2. **同时接入 Vertex Express 与 AI Studio（双渠道共存）**
-   - 内置 `gemini` 预设对应一组 `GEMINI_API_KEY` + `GEMINI_BASE_URL`。如需两个渠道同时启用：
-     - 将内置 `Google AI Studio / Vertex Express` 留给其中一条渠道（例如 AI Studio）；
-     - 点击右上角 **「+ 添加自定义节点」** 新建第二个节点（例如命名为 `Vertex Express`），协议选择 **`Google Gemini 原生协议`（`gemini_native`）**，填写 Vertex Express Endpoint 与 `AQ.` 密钥并添加模型即可（密钥会隔离存入独立的 `HERMES_CUSTOM_*_API_KEY` 环境变量）。
+2. **Google Vertex Express（`vertex-express` 卡片）**
+   - 默认提供 Gemini 4 `global` 模板地址：`https://aiplatform.googleapis.com/v1beta1/projects/<PROJECT_ID>/locations/global/publishers/google`。
+   - 将 `<PROJECT_ID>` 替换为你的 GCP 项目 ID（若仅调用 `gemini-3.8-flash` 等常规模型，也可改填无项目短地址 `https://aiplatform.googleapis.com/v1beta1/publishers/google`），粘贴 `AQ.` 密钥（存入 `VERTEX_EXPRESS_API_KEY`）后点击 **「识别所有模型」**，补丁会自动加载内置 Gemini 4 / 3.8 常用清单供勾选，亦可在下方「手动添加模型 ID」补充任意新模型。
 
 ### 方式二：自动默认参数与 5 档思考分级（无需手建多条副本）
 

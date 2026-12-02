@@ -13,6 +13,7 @@ import {
   apiModeToFormat,
   detectApiModeForUrl,
   getHermesProvider,
+  hasUnreplacedUrlPlaceholder,
   isThinkingModelCandidate,
   isVertexExpressUrl,
   isVisionModelCandidate,
@@ -22,6 +23,13 @@ import {
 } from './providerRegistry';
 import { normalizeGeminiBaseUrl } from './geminiNativeAdapter';
 import { getAnthropicMaxOutput } from './anthropicAdapter';
+import {
+  clearRuntimeEffortCapsForUrl,
+  EFFORT_LADDER,
+  normalizeEffortToken,
+  syncDiscoveredModelEfforts,
+  type ReasoningEffortLevel,
+} from './reasoningPolicy';
 
 export interface DiscoveredModel {
   id: string;
@@ -31,6 +39,7 @@ export interface DiscoveredModel {
   supportsThinking: boolean;
   supportsVision: boolean;
   isChatModel: boolean;
+  supportedEfforts?: ReasoningEffortLevel[];
   source: 'live' | 'static-fallback';
 }
 
@@ -186,6 +195,56 @@ export function readDiscoveryCache(
   return { ...entry, fromCache: true };
 }
 
+function normalizeBaseUrlForLookup(urlStr: string): string {
+  return (urlStr || '').trim().replace(/\/+$/, '').replace(/\/v1$/i, '').toLowerCase();
+}
+
+let cachedEffortsIndex:
+  | { filename: string; mtimeMs: number; size: number; map: Map<string, ReasoningEffortLevel[]> }
+  | undefined;
+
+export function lookupCachedSupportedEfforts(
+  dataDirectory: string,
+  apiUrl: string,
+  modelId: string,
+): ReasoningEffortLevel[] | undefined {
+  if (!dataDirectory || !apiUrl.trim() || !modelId.trim()) return undefined;
+  const filename = path.join(dataDirectory, CACHE_FILENAME);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filename);
+  } catch {
+    return undefined;
+  }
+  if (
+    !cachedEffortsIndex ||
+    cachedEffortsIndex.filename !== filename ||
+    cachedEffortsIndex.mtimeMs !== stat.mtimeMs ||
+    cachedEffortsIndex.size !== stat.size
+  ) {
+    const cache = readCacheFile(dataDirectory);
+    const map = new Map<string, ReasoningEffortLevel[]>();
+    const entries = Object.values(cache.entries).sort((a, b) => (a?.fetchedAt || 0) - (b?.fetchedAt || 0));
+    for (const entry of entries) {
+      if (!entry?.resolvedBaseUrl || !Array.isArray(entry.models)) continue;
+      const baseKey = normalizeBaseUrlForLookup(entry.resolvedBaseUrl);
+      for (const m of entry.models) {
+        if (!m?.id || !Array.isArray(m.supportedEfforts) || m.supportedEfforts.length === 0) continue;
+        const normalized = EFFORT_LADDER.filter((lvl) =>
+          m.supportedEfforts!.some((raw) => normalizeEffortToken(String(raw)) === lvl),
+        );
+        if (normalized.length > 0) {
+          const modelKey = m.id.trim().replace(/^models\//i, '').toLowerCase();
+          map.set(`${baseKey}::${modelKey}`, normalized);
+        }
+      }
+    }
+    cachedEffortsIndex = { filename, mtimeMs: stat.mtimeMs, size: stat.size, map };
+  }
+  const key = `${normalizeBaseUrlForLookup(apiUrl)}::${modelId.trim().replace(/^models\//i, '').toLowerCase()}`;
+  return cachedEffortsIndex.map.get(key);
+}
+
 interface HttpJsonResponse {
   status: number;
   body: string;
@@ -339,9 +398,36 @@ function parseOpenAiModelList(json: Record<string, unknown> | undefined, format:
 
     const topProvider = asRecord(item.top_provider);
     const architecture = asRecord(item.architecture);
-    const inputModalities = Array.isArray(architecture?.input_modalities) ? architecture.input_modalities : [];
-    const outputModalities = Array.isArray(architecture?.output_modalities) ? architecture.output_modalities : [];
+    const effortObj = asRecord(item.effort);
+    const reasoningObj = asRecord(item.reasoning);
+    const thinkingObj = asRecord(item.thinking);
+    const inputModalities = Array.isArray(architecture?.input_modalities)
+      ? architecture.input_modalities
+      : Array.isArray(item.input_modalities)
+        ? item.input_modalities
+        : [];
+    const outputModalities = Array.isArray(architecture?.output_modalities)
+      ? architecture.output_modalities
+      : Array.isArray(item.output_modalities)
+        ? item.output_modalities
+        : [];
     const supportedParams = Array.isArray(item.supported_parameters) ? item.supported_parameters : [];
+    const rawEffortLevels = Array.isArray(effortObj?.supported_levels)
+      ? effortObj.supported_levels
+      : Array.isArray(item.supported_reasoning_efforts)
+        ? item.supported_reasoning_efforts
+        : Array.isArray(reasoningObj?.supported_levels)
+          ? reasoningObj.supported_levels
+          : Array.isArray(thinkingObj?.supported_levels)
+            ? thinkingObj.supported_levels
+            : [];
+    const parsedEffortSet = new Set<ReasoningEffortLevel>();
+    for (const rawLvl of rawEffortLevels) {
+      if (typeof rawLvl !== 'string') continue;
+      const tok = normalizeEffortToken(rawLvl);
+      if (tok) parsedEffortSet.add(tok);
+    }
+    const supportedEfforts = EFFORT_LADDER.filter((lvl) => parsedEffortSet.has(lvl));
     const modality = typeof architecture?.modality === 'string' ? architecture.modality.toLowerCase() : '';
     const itemType = typeof item.type === 'string' ? item.type.toLowerCase() : '';
 
@@ -355,9 +441,11 @@ function parseOpenAiModelList(json: Record<string, unknown> | undefined, format:
         item.outputTokenLimit,
     );
 
-    const hasReasoningParam = supportedParams.some(
-      (p) => typeof p === 'string' && (p === 'reasoning' || p === 'include_reasoning'),
-    );
+    const hasReasoningParam =
+      supportedParams.some(
+        (p) => typeof p === 'string' && (p === 'reasoning' || p === 'include_reasoning' || p === 'reasoning_effort'),
+      ) ||
+      rawEffortLevels.length > 0;
     const hasImageInput =
       inputModalities.some((m) => typeof m === 'string' && m.toLowerCase() === 'image') ||
       modality.includes('image') ||
@@ -367,14 +455,22 @@ function parseOpenAiModelList(json: Record<string, unknown> | undefined, format:
       Boolean(itemType && !['chat', 'language', 'text', 'llm'].includes(itemType)) ||
       (outputModalities.length > 0 && !outputModalities.some((m) => typeof m === 'string' && m.toLowerCase() === 'text'));
 
+    const rawDisplayName =
+      typeof item.display_name === 'string' && item.display_name.trim()
+        ? item.display_name.trim()
+        : typeof item.name === 'string' && item.name.trim() && item.name.trim() !== id
+          ? item.name.trim()
+          : undefined;
+
     results.push({
       id,
-      ...(typeof item.display_name === 'string' && item.display_name.trim() ? { displayName: item.display_name.trim() } : {}),
+      ...(rawDisplayName ? { displayName: rawDisplayName } : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       supportsThinking: hasReasoningParam || item.supports_thinking === true || isThinkingModelCandidate(id, format),
       supportsVision: hasImageInput || isVisionModelCandidate(id, format),
       isChatModel: !isNonChatType && !isNonChatModelId(id),
+      ...(supportedEfforts.length > 0 ? { supportedEfforts } : {}),
       source: 'live',
     });
   }
@@ -457,6 +553,19 @@ export async function discoverProviderModels(options: DiscoverModelsOptions): Pr
     };
   }
 
+  if (hasUnreplacedUrlPlaceholder(cleanBase)) {
+    return {
+      success: false,
+      scopeKey,
+      providerId,
+      models: [],
+      resolvedBaseUrl: cleanBase,
+      fetchedAt: now,
+      error:
+        '请先将 Base URL 中的 <PROJECT_ID> 替换为你的 GCP 项目 ID（若仅使用 gemini-3.8-flash，也可改用 https://aiplatform.googleapis.com/v1beta1/publishers/google）。',
+    };
+  }
+
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(cleanBase);
@@ -511,6 +620,10 @@ export async function discoverProviderModels(options: DiscoverModelsOptions): Pr
       fromCache: false,
       fetchedAt: Date.now(),
     };
+    clearRuntimeEffortCapsForUrl(resolvedBase);
+    if (cleanBase !== resolvedBase) clearRuntimeEffortCapsForUrl(cleanBase);
+    syncDiscoveredModelEfforts(resolvedBase, models);
+    if (cleanBase !== resolvedBase) syncDiscoveredModelEfforts(cleanBase, models);
     if (dataDirectory && models.length > 0) {
       writeCacheEntry(dataDirectory, buildCacheKey(scopeKey, cleanBase, apiKey), result);
     }
@@ -552,13 +665,23 @@ export async function discoverProviderModels(options: DiscoverModelsOptions): Pr
       }
     }
 
+    const vertexListOauthOnly =
+      (isVertexExpressUrl(cleanBase) || providerId === 'vertex-express') &&
+      Boolean(apiKey.trim()) &&
+      lastStatus === 401 &&
+      /api keys are not supported by this api|expected oauth2 access token/i.test(lastError);
     const authRejected =
-      lastStatus === 401 ||
-      lastStatus === 403 ||
-      lastStatus === 0 ||
-      /api[_\s-]*key[_\s-]*(?:invalid|not valid)|permission[_\s-]*denied|unauthorized|forbidden/i.test(lastError);
+      !vertexListOauthOnly &&
+      (lastStatus === 401 ||
+        lastStatus === 403 ||
+        lastStatus === 0 ||
+        /api[_\s-]*key[_\s-]*(?:invalid|not valid)|permission[_\s-]*denied|unauthorized|forbidden/i.test(lastError));
     const fallback = buildStaticFallbackModels(preset?.staticFallbackModels, format);
-    if (fallback.length > 0 && !authRejected && ([404, 405, 501].includes(lastStatus) || isVertexExpressUrl(cleanBase))) {
+    if (
+      fallback.length > 0 &&
+      !authRejected &&
+      (vertexListOauthOnly || [404, 405, 501].includes(lastStatus) || isVertexExpressUrl(cleanBase))
+    ) {
       return {
         success: true,
         scopeKey,
@@ -569,7 +692,9 @@ export async function discoverProviderModels(options: DiscoverModelsOptions): Pr
         usedFallback: true,
         fromCache: false,
         fetchedAt: Date.now(),
-        error: '该端点未开放 /models 枚举接口，已加载常用模型清单（也可下方手动输入模型 ID）。',
+        error: vertexListOauthOnly
+          ? 'Vertex AI Express 的 /models 列举接口仅支持 OAuth2（不影响 AQ. 密钥正常对话），已自动加载常用 Gemini 模型清单（也可下方手动输入模型 ID）。'
+          : '该端点未开放 /models 枚举接口，已加载常用模型清单（也可下方手动输入模型 ID）。',
       };
     }
 

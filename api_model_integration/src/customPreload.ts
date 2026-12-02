@@ -41,6 +41,15 @@ interface SlotUsageSummary {
   activeVariants: number;
 }
 
+interface LiveRefreshUiResult {
+  attempted?: boolean;
+  refreshed?: boolean;
+  lsRefreshed?: boolean;
+  uiRefreshed?: boolean;
+  uiMethod?: string;
+  reason?: string;
+}
+
 interface HermesStatusResult {
   success: boolean;
   error?: string;
@@ -51,6 +60,7 @@ interface HermesStatusResult {
   models?: HermesModelSummary[];
   warnings?: string[];
   slotUsage?: SlotUsageSummary;
+  liveRefresh?: LiveRefreshUiResult;
 }
 
 interface EffortRoutePreviewUi {
@@ -130,6 +140,7 @@ interface ProvidersResponse {
   providers?: ProviderUiState[];
   status?: HermesStatusResult;
   provider?: ProviderUiState;
+  liveRefresh?: LiveRefreshUiResult;
 }
 
 const EFFORT_LABELS: Record<string, string> = {
@@ -215,11 +226,20 @@ window.addEventListener('DOMContentLoaded', () => {
     return node;
   }
 
-  function triggerNativeModelRefresh(): void {
+  function triggerNativeModelRefresh(liveRefresh?: LiveRefreshUiResult): void {
     customModelsCache.ts = 0;
+    if (liveRefresh?.refreshed) return;
     const scope = document.getElementById('agy-custom-models-section')?.parentElement || document;
     const refresh = findRefreshButton(scope);
     refresh?.click();
+  }
+
+  function formatStatusWithSync(message: string, liveRefresh?: LiveRefreshUiResult): string {
+    if (!liveRefresh?.attempted) return message;
+    const base = message.replace(/[。.]$/, '');
+    if (liveRefresh.refreshed) return `${base}（已实时生效）。`;
+    if (liveRefresh.lsRefreshed) return `${base}（后端已更新，若下拉框未变化可稍候或重启 Antigravity）。`;
+    return `${base}（已保存配置，若未即时生效可重启 Antigravity）。`;
   }
 
   function installStyles(): void {
@@ -537,9 +557,15 @@ window.addEventListener('DOMContentLoaded', () => {
             if (res.providers) providerList = res.providers;
             if (res.status) lastStatus = res.status;
             renamingRowKey = null;
-            triggerNativeModelRefresh();
+            triggerNativeModelRefresh(res.liveRefresh);
             updatePanelVisuals();
-            setStatus(statusEl, nextName ? `已重命名为「${nextName}」。` : `已恢复「${g.modelKey}」默认名称。`);
+            setStatus(
+              statusEl,
+              formatStatusWithSync(
+                nextName ? `已重命名为「${nextName}」。` : `已恢复「${g.modelKey}」默认名称。`,
+                res.liveRefresh,
+              ),
+            );
           };
           const saveNameBtn = button('保存名称', () => submitRename(renameInput.value.trim()), statusEl, true);
           saveNameBtn.setAttribute('data-testid', 'rename-model-save');
@@ -603,9 +629,9 @@ window.addEventListener('DOMContentLoaded', () => {
           }
           if (res.providers) providerList = res.providers;
           if (res.status) lastStatus = res.status;
-          triggerNativeModelRefresh();
+          triggerNativeModelRefresh(res.liveRefresh);
           updatePanelVisuals();
-          setStatus(statusEl, `已更新「${g.displayName}」思考设置。`);
+          setStatus(statusEl, formatStatusWithSync(`已更新「${g.displayName}」思考设置。`, res.liveRefresh));
         };
 
         modeSelect.addEventListener('change', () => {
@@ -723,9 +749,9 @@ window.addEventListener('DOMContentLoaded', () => {
             if (res.providers) providerList = res.providers;
             if (res.status) lastStatus = res.status;
             if (renamingRowKey === rowKey) renamingRowKey = null;
-            triggerNativeModelRefresh();
+            triggerNativeModelRefresh(res.liveRefresh);
             updatePanelVisuals();
-            setStatus(statusEl, `已从对话窗口移除「${g.displayName}」。`);
+            setStatus(statusEl, formatStatusWithSync(`已从对话窗口移除「${g.displayName}」。`, res.liveRefresh));
           },
           statusEl,
         );
@@ -820,8 +846,9 @@ window.addEventListener('DOMContentLoaded', () => {
             if (res.providers) providerList = res.providers;
             if (res.status) lastStatus = res.status;
             if (res.provider?.scopeKey) expandedProviders.add(res.provider.scopeKey);
+            triggerNativeModelRefresh(res.liveRefresh);
             updatePanelVisuals();
-            setStatus(statusEl, `已保存自定义节点「${nameInput.value.trim()}」。`);
+            setStatus(statusEl, formatStatusWithSync(`已保存自定义节点「${nameInput.value.trim()}」。`, res.liveRefresh));
           },
           statusEl,
           true,
@@ -941,10 +968,10 @@ window.addEventListener('DOMContentLoaded', () => {
           if (res.providers) providerList = res.providers;
           if (res.status) lastStatus = res.status;
           keyInput.value = '';
-          triggerNativeModelRefresh();
+          triggerNativeModelRefresh(res.liveRefresh);
           if (!silentSuccess) {
             updatePanelVisuals();
-            setStatus(statusEl, `已保存「${p.name}」的密钥与接口地址。`);
+            setStatus(statusEl, formatStatusWithSync(`已保存「${p.name}」的密钥与接口地址。`, res.liveRefresh));
           }
           return true;
         };
@@ -1007,9 +1034,9 @@ window.addEventListener('DOMContentLoaded', () => {
                 }
                 if (res.providers) providerList = res.providers;
                 if (res.status) lastStatus = res.status;
-                triggerNativeModelRefresh();
+                triggerNativeModelRefresh(res.liveRefresh);
                 updatePanelVisuals();
-                setStatus(statusEl, `已清除「${p.name}」的密钥。`);
+                setStatus(statusEl, formatStatusWithSync(`已清除「${p.name}」的密钥。`, res.liveRefresh));
               },
               statusEl,
             ),
@@ -1028,9 +1055,9 @@ window.addEventListener('DOMContentLoaded', () => {
                 expandedProviders.delete(p.scopeKey);
                 if (res.providers) providerList = res.providers;
                 if (res.status) lastStatus = res.status;
-                triggerNativeModelRefresh();
+                triggerNativeModelRefresh(res.liveRefresh);
                 updatePanelVisuals();
-                setStatus(statusEl, `已删除自定义节点「${p.name}」。`);
+                setStatus(statusEl, formatStatusWithSync(`已删除自定义节点「${p.name}」。`, res.liveRefresh));
               },
               statusEl,
             ),
@@ -1063,9 +1090,15 @@ window.addEventListener('DOMContentLoaded', () => {
           manualInput.value = '';
           if (res.providers) providerList = res.providers;
           if (res.status) lastStatus = res.status;
-          triggerNativeModelRefresh();
+          triggerNativeModelRefresh(res.liveRefresh);
           updatePanelVisuals();
-          setStatus(statusEl, `已添加并启用模型「${modelId}」（可在「已选模型与思考等级」中调整思考等级）。`);
+          setStatus(
+            statusEl,
+            formatStatusWithSync(
+              `已添加并启用模型「${modelId}」（可在「已选模型与思考等级」中调整思考等级）。`,
+              res.liveRefresh,
+            ),
+          );
         };
         manualInput.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') {
@@ -1166,13 +1199,16 @@ window.addEventListener('DOMContentLoaded', () => {
                   }
                   if (res.providers) providerList = res.providers;
                   if (res.status) lastStatus = res.status;
-                  triggerNativeModelRefresh();
+                  triggerNativeModelRefresh(res.liveRefresh);
                   updatePanelVisuals();
                   setStatus(
                     statusEl,
-                    cb.checked
-                      ? `已启用「${m.id}」并加入对话窗口${m.supportsThinking ? '（已自动开启 4 档思考菜单）' : ''}。`
-                      : `已取消勾选「${m.id}」。`,
+                    formatStatusWithSync(
+                      cb.checked
+                        ? `已启用「${m.id}」并加入对话窗口${m.supportsThinking ? '（已自动开启 4 档思考菜单）' : ''}。`
+                        : `已取消勾选「${m.id}」。`,
+                      res.liveRefresh,
+                    ),
                   );
                 } finally {
                   cb.disabled = false;
@@ -1180,6 +1216,16 @@ window.addEventListener('DOMContentLoaded', () => {
               });
               const idSpan = element('strong', '', m.id);
               label.append(cb, idSpan);
+              const cleanDisplayName = (m.displayName || '').trim();
+              if (
+                cleanDisplayName &&
+                cleanDisplayName.toLowerCase() !== m.id.toLowerCase() &&
+                !cleanDisplayName.toLowerCase().startsWith(`${m.id.toLowerCase()} (`)
+              ) {
+                const aliasSpan = element('span', 'agy-muted', `· ${cleanDisplayName}`);
+                aliasSpan.style.fontSize = '12px';
+                label.append(aliasSpan);
+              }
               const metaWrap = element('span', 'agy-inline');
               if (m.supportsThinking) metaWrap.append(element('span', 'agy-badge', '思考'));
               if (m.supportsVision) metaWrap.append(element('span', 'agy-badge', '视觉'));
@@ -1304,14 +1350,17 @@ window.addEventListener('DOMContentLoaded', () => {
       updatePanelVisuals();
 
       if (reload && statusEl) {
-        triggerNativeModelRefresh();
+        triggerNativeModelRefresh(lastStatus?.liveRefresh);
         const variantCount = lastStatus?.models?.length || 0;
         const logicalCount = groupLogicalModels(lastStatus?.models || []).length;
         setStatus(
           statusEl,
-          logicalCount !== variantCount
-            ? `已重新加载 Hermes 配置（共 ${logicalCount} 个模型，${variantCount} 个档位变体）。`
-            : `已重新加载 Hermes 配置（共 ${variantCount} 个模型）。`,
+          formatStatusWithSync(
+            logicalCount !== variantCount
+              ? `已重新加载 Hermes 配置（共 ${logicalCount} 个模型，${variantCount} 个档位变体）。`
+              : `已重新加载 Hermes 配置（共 ${variantCount} 个模型）。`,
+            lastStatus?.liveRefresh,
+          ),
         );
       }
     } catch (error) {
