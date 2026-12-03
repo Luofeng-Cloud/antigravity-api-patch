@@ -789,9 +789,34 @@ WantedBy=default.target
       } catch {}
     }
 
-    // 若计划任务未能即时拉起后台进程，回退到 detached spawn 直接拉起
+    // 若计划任务未能即时拉起后台进程，优先通过 WMI Win32_Process.Create 拉起本地 VBS（由系统 WMI 服务托管，彻底脱离父进程 Win32 Job Object），失败再回退到 detached spawn
     let spawnedPid = null;
-    if (!scheduledTaskStarted) {
+    let launchMethod = scheduledTaskStarted ? 'schtasks' : 'none';
+    if (!scheduledTaskStarted && fs.existsSync(localVbsFile)) {
+      try {
+        const cimRes = spawnSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            '$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = \'wscript.exe //B //NoLogo "\' + $env:AG_DAEMON_VBS + \'"\' }; if ($r -and $r.ReturnValue -eq 0) { Write-Output $r.ProcessId } else { exit 1 }'
+          ],
+          {
+            env: { ...process.env, AG_DAEMON_VBS: localVbsFile },
+            windowsHide: true,
+            encoding: 'utf8',
+            timeout: 8000
+          }
+        );
+        if (cimRes.status === 0) {
+          const parsedPid = parseInt(String(cimRes.stdout || '').trim(), 10);
+          spawnedPid = Number.isFinite(parsedPid) && parsedPid > 0 ? parsedPid : null;
+          launchMethod = 'wmi-cim';
+        }
+      } catch {}
+    }
+    if (!scheduledTaskStarted && launchMethod === 'none') {
       try {
         const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', wrapperDaemon], {
           detached: true,
@@ -800,17 +825,19 @@ WantedBy=default.target
         });
         child.unref();
         spawnedPid = child.pid || null;
+        if (spawnedPid) launchMethod = 'detached-spawn';
       } catch {}
     }
     return {
       platform: 'win32',
       autostartMethod,
+      launchMethod,
       serviceFile: autostartMethod === 'startup-vbs' ? vbsFile : localVbsFile,
       localVbsFile,
       scheduledTask: autostartMethod === 'schtasks' ? 'AntigravityThemeDaemon' : null,
       scheduledTaskStarted,
       spawnedPid,
-      runningNow: Boolean(scheduledTaskStarted || spawnedPid)
+      runningNow: Boolean(scheduledTaskStarted || launchMethod === 'wmi-cim' || spawnedPid)
     };
   }
 

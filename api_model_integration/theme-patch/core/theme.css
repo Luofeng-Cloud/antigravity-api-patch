@@ -2012,9 +2012,12 @@ html[data-ag-active-ios] [data-testid="conversation-list-sidebar"] [data-project
   color: var(--foreground) !important;
 }
 
-/* 顶部窗口菜单栏 (0..35px)：完全透明，与底层 .agy-shell 整窗渐变无缝融合，彻底消除分层硬边（兼容 2.35.2+ .shrink-0.bg-sidebar 与中间包裹层） */
+/* 顶部窗口菜单栏 (0..35px)：完全透明，与底层 .agy-shell 整窗渐变无缝融合，彻底消除分层硬边（兼容 2.35.2+ .shrink-0.bg-sidebar 及新版 bg-[var(--shell-canvas)] 与窗口按钮预留区） */
 html[data-ag-active-ios] body:not([data-has-browser-hole="true"]) .agy-shell > .shrink-0.bg-sidebar,
 html[data-ag-active-ios] .agy-shell > .shrink-0 .bg-sidebar:not([data-testid="sidebar-split"] *):not([data-peek-surface] *):not([role="menu"]):not([role="menu"] *):not(.agy-overlay):not(.agy-overlay *),
+html[data-ag-active-ios] .agy-shell > .shrink-0 > .bg-\[var\(--shell-canvas\)\],
+html[data-ag-active-ios] .agy-shell > .shrink-0 > div:not([role="menu"]):not(.agy-overlay),
+html[data-ag-active-ios] [data-testid="legacy-window-controls-reserve"],
 html[data-ag-active-ios] [data-testid="title-menu-bar"],
 html[data-ag-active-ios] .shrink-0 > .bg-sidebar:not([data-testid="sidebar-split"] *):not([data-peek-surface] *),
 html[data-ag-active-ios] #root > div > .shrink-0 .bg-sidebar:not([data-testid="sidebar-split"] *):not([data-peek-surface] *),
