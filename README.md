@@ -45,33 +45,39 @@
 
 <table>
   <tr>
-    <td width="50%" align="center">
+    <td colspan="2" align="center">
       <img src="docs/assets/preview-home-liquid-glass.png" alt="iOS 27 液态玻璃主题与全界面深度汉化首页" width="100%">
-      <br><sub><b>iOS 27 液态玻璃主页</b>：深度中文汉化、透明顶栏自愈与底部同行指标胶囊</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/assets/preview-model-picker-thinking.png" alt="紧凑渠道标签与原生多档思考子菜单" width="100%">
-      <br><sub><b>原生模型选择器集成</b>：<code>&lt;模型&gt; (渠道)</code> 紧凑命名与原生 <code>&gt;</code> 多档思考二级菜单</sub>
+      <br><sub><b>iOS 27 液态玻璃深色主页</b>：深度中文汉化、透明顶栏自愈与底部同行实时指标胶囊</sub>
     </td>
   </tr>
   <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/preview-model-picker-thinking.png" alt="原生模型选择器与用量看板" width="100%">
+      <br><sub><b>原生模型选择器与用量看板</b>：<code>&lt;模型&gt; (渠道)</code> 紧凑命名、原生 <code>&gt;</code> 多档思考二级菜单与汉化用量统计</sub>
+    </td>
     <td width="50%" align="center">
       <img src="docs/assets/preview-metrics-pill.png" alt="实时会话指标胶囊与快捷主题切换面板" width="100%">
-      <br><sub><b>SQLite 实时指标胶囊</b>：实时/平均 <code>tok/s</code>、首字延迟、压缩水位、缓存命中与费用统计</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/assets/preview-theme-settings.png" alt="昼夜双模式与 Liquid Glass 透明度调色控制面板" width="100%">
-      <br><sub><b>外观设置面板集成</b>：昼夜 4 档预设、Liquid Glass 透明度滑块与自主染色控制</sub>
+      <br><sub><b>SQLite 实时指标胶囊</b>：实时/平均 <code>tok/s</code>、首字延迟、压缩水位、缓存命中、费用统计与快捷主题切换</sub>
     </td>
   </tr>
   <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/preview-theme-settings.png" alt="外观设置面板集成" width="100%">
+      <br><sub><b>外观设置面板集成</b>：昼夜 4 档预设、Liquid Glass 玻璃透明度滑块与 ios27 自主取色调色</sub>
+    </td>
     <td width="50%" align="center">
       <img src="docs/assets/preview-hermes-selected-models.png" alt="Hermes 已选模型与 5 档思考路由设置面板" width="100%">
       <br><sub><b>Hermes 控制台 · 已选模型</b>：5 档思考勾选、自动路由降级提示与单模型行内改名</sub>
     </td>
+  </tr>
+  <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/preview-hermes-providers.png" alt="30+ 内置提供方与自定义节点密钥管理面板" width="100%">
-      <br><sub><b>Hermes 控制台 · 提供方与密钥</b>：内置 30 个提供方预设 + 无限自定义节点与多协议模型发现</sub>
+      <img src="docs/assets/preview-hermes-providers.png" alt="内置提供方预设与自定义节点密钥管理面板" width="100%">
+      <br><sub><b>Hermes 控制台 · 提供方与密钥</b>：内置 31 个提供方预设 + 无限自定义节点与脱敏密钥管理</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/preview-hermes-provider-detail.png" alt="服务商详情与多协议模型识别" width="100%">
+      <br><sub><b>Hermes 控制台 · 服务商详情与模型识别</b>：支持 Base URL 覆盖、手动添加模型 ID 与能力徽章筛选（以 Vertex Express / Gemini 4 为例）</sub>
     </td>
   </tr>
 </table>
