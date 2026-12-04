@@ -34,6 +34,7 @@
   <a href="api_model_integration/README.md">English Module Docs</a> ·
   <a href="api_model_integration/README_zh.md">简体中文模块说明</a> ·
   <a href="gemini的Vertex和Studio模型分别接入antigravity与Hermes的说明.md">Gemini Vertex / AI Studio 接入指南</a> ·
+  <a href="Pro用户领取300美金并获取Vertex_Gemini4_API教程（详细GitHub版）.md">Pro 领 300 美元 &amp; Vertex Gemini 4 教程</a> ·
   <a href="源码改动盘点.md">源码改动盘点</a>
 </p>
 
@@ -331,6 +332,7 @@ providers:
 | 30+ 服务商预设、端点规范与故障回退 | [`api_model_integration/docs/providers.md`](api_model_integration/docs/providers.md) |
 | 功能模块边界与源码实现说明 | [`api_model_integration/docs/feature-parity.md`](api_model_integration/docs/feature-parity.md) |
 | Gemini Vertex Express 与 AI Studio 双渠道接入说明 | [`gemini的Vertex和Studio模型分别接入antigravity与Hermes的说明.md`](gemini的Vertex和Studio模型分别接入antigravity与Hermes的说明.md) |
+| Google AI Pro 领 300+10 美元赠金与 Vertex Gemini 4 API 教程 | [`Pro用户领取300美金并获取Vertex_Gemini4_API教程（详细GitHub版）.md`](Pro用户领取300美金并获取Vertex_Gemini4_API教程（详细GitHub版）.md) |
 | 昼夜液态玻璃主题、汉化与热重载改装指南 | [`api_model_integration/theme-patch/README.md`](api_model_integration/theme-patch/README.md) |
 | 全量源码重构与加固盘点 | [`源码改动盘点.md`](源码改动盘点.md) |
 
