@@ -43,7 +43,7 @@
     return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 20;
   })();
   const DEFAULT_EXCLUDE_I18N =
-    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [data-effort], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, #ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-settings-preset-row';
+    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [data-effort], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, #ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-settings-preset-row, #ag-settings-lang-switch';
 
   const SELECTORS = Object.assign(
     {
@@ -215,6 +215,8 @@
     if (tt) tt.remove();
     const presetRow = document.getElementById('ag-settings-preset-row');
     if (presetRow) presetRow.remove();
+    const langSwitch = document.getElementById('ag-settings-lang-switch');
+    if (langSwitch) langSwitch.remove();
     document.documentElement.removeAttribute('data-ag-tint-dragging');
     if (window.__ag_i18n_observer) {
       try {
@@ -291,6 +293,8 @@
     document.documentElement.removeAttribute('data-ag-page-type');
     document.documentElement.removeAttribute('data-ag-composer-frame');
     document.documentElement.removeAttribute('data-ag-os');
+    document.documentElement.removeAttribute('data-ag-i18n');
+    window.__ag_i18n_enabled = false;
     restoreAllTranslations(document.body);
     window.__ag_patch_version = PATCH_VERSION + '-disabled';
     return;
@@ -569,9 +573,34 @@
     return Math.min(0.92, Math.max(0.20, Math.round(n * 100) / 100));
   }
 
+  function isI18nZh() {
+    return window.__ag_i18n_enabled !== false;
+  }
+
+  window.__ag_i18n_enabled = MODULES.i18n !== false;
+  document.documentElement.setAttribute('data-ag-i18n', window.__ag_i18n_enabled ? 'zh' : 'en');
+
   function formatGlassOpacityLabel(alpha) {
     const pct = Math.round(((alpha - 0.20) / 0.72) * 100);
-    const tier = alpha <= 0.34 ? '超透' : alpha <= 0.50 ? '清透' : alpha <= 0.68 ? '液态' : alpha <= 0.80 ? '柔雾' : '雾化';
+    const tier = isI18nZh()
+      ? alpha <= 0.34
+        ? '超透'
+        : alpha <= 0.50
+        ? '清透'
+        : alpha <= 0.68
+        ? '液态'
+        : alpha <= 0.80
+        ? '柔雾'
+        : '雾化'
+      : alpha <= 0.34
+      ? 'Ultra'
+      : alpha <= 0.50
+      ? 'Clear'
+      : alpha <= 0.68
+      ? 'Liquid'
+      : alpha <= 0.80
+      ? 'Soft'
+      : 'Frosted';
     return tier + ' ' + Math.max(0, Math.min(100, pct)) + '%';
   }
 
@@ -1366,7 +1395,48 @@
   window.__ag_apply_glass_opacity = applyGlassOpacity;
   window.__ag_apply_ios_tint = applyIosTint;
 
+  function applyI18nEnabled(nextVal, persistNow = true) {
+    const targetZh = nextVal === true || nextVal === 'true' || nextVal === 'zh';
+    window.__ag_i18n_enabled = targetZh;
+    document.documentElement.setAttribute('data-ag-i18n', targetZh ? 'zh' : 'en');
+    if (targetZh) {
+      if (typeof window.__ag_start_i18n_fn === 'function') {
+        window.__ag_start_i18n_fn();
+      }
+    } else if (typeof window.__ag_stop_i18n_fn === 'function') {
+      window.__ag_stop_i18n_fn();
+    } else if (document.body) {
+      restoreAllTranslations(document.body);
+    }
+    const existingRow = document.getElementById('ag-settings-preset-row');
+    if (existingRow) {
+      syncSettingsRowLocale(existingRow);
+      syncGlassOpacityVars();
+    }
+    const ttLangBtn = document.querySelector('#ag-live-metrics-tooltip .ag-tt-lang-btn');
+    if (ttLangBtn) {
+      const nextTitle = targetZh ? '切换为原版英文界面 (English)' : '切换为简体中文界面 (Chinese)';
+      ttLangBtn.textContent = targetZh ? '中' : 'EN';
+      ttLangBtn.setAttribute('title', nextTitle);
+      ttLangBtn.setAttribute('aria-label', nextTitle);
+    }
+    if (persistNow && typeof window.__agRequestMetrics === 'function') {
+      try {
+        window.__agRequestMetrics('i18n:' + (targetZh ? 'true' : 'false'));
+      } catch (e) {}
+    }
+    return targetZh;
+  }
+  window.__ag_apply_i18n = applyI18nEnabled;
+
   window.__ag_settings_preset_click_fn = (e) => {
+    const lbtn = e.target && e.target.closest ? e.target.closest('[data-ag-set-i18n]') : null;
+    if (lbtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      applyI18nEnabled(lbtn.getAttribute('data-ag-set-i18n') === 'true', true);
+      return;
+    }
     const btn = e.target && e.target.closest ? e.target.closest('[data-ag-set-preset]') : null;
     if (btn) {
       e.preventDefault();
@@ -1383,6 +1453,13 @@
   };
 
   window.__ag_tt_click_fn = (e) => {
+    const tbtn = e.target && e.target.closest ? e.target.closest('[data-ag-toggle-i18n]') : null;
+    if (tbtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      applyI18nEnabled(!isI18nZh(), true);
+      return;
+    }
     const mbtn = e.target && e.target.closest ? e.target.closest('[data-ag-set-theme-mode]') : null;
     if (mbtn) {
       e.preventDefault();
@@ -1405,13 +1482,201 @@
     }
   };
 
+  const SETTINGS_LOCALE = {
+    zh: {
+      themeTitle: '内置主题',
+      themeDescLight: '当前浅色模式 · 原生可在下方「浅色主题」改色',
+      themeDescDark: '当前深色模式 · 原生可在下方「深色主题」改色',
+      native: '原生',
+      warmPaper: '夏日暖橙',
+      iceBlue: '清透冰蓝',
+      darkGray: '极夜炭灰',
+      darkBlue: '暗夜深蓝',
+      glassTitle: 'Liquid Glass 玻璃透明度',
+      glassDesc: '实时热调节 ios27 液态玻璃通透质感（超透 ↔ 雾化）',
+      glassEdgeLow: '超透',
+      glassEdgeHigh: '雾化',
+      glassAria: 'ios27 玻璃透明度',
+      tintTitle: 'ios27 自主调色',
+      tintDesc: '基于黑白磨砂底座实时染色（浅色默认黑 / 深色默认白，默认 20%，滑至 0% 即纯净无色）',
+      tintSwatchesAria: '快捷调色板',
+      tintMono: '默认黑白（浅色黑 / 深色白）',
+      tintBlue: '苹果蓝 #007AFF',
+      tintAmber: '琥珀橙 #D97757',
+      tintEmerald: '翡翠绿 #10B981',
+      tintViolet: '极光紫 #8B5CF6',
+      tintRose: '玫瑰粉 #EC4899',
+      tintPickerTitle: '自由取色',
+      tintPickerAria: '自定义颜色',
+      tintSliderAria: 'ios27 染色浓度',
+      langTitle: '界面语言',
+      langDesc: '随时一键切换中文汉化与官方原版英文（无需重启）'
+    },
+    en: {
+      themeTitle: 'Built-in Theme',
+      themeDescLight: 'Light mode · Choose "Native" to use Light Theme below',
+      themeDescDark: 'Dark mode · Choose "Native" to use Dark Theme below',
+      native: 'Native',
+      warmPaper: 'Warm Paper',
+      iceBlue: 'Ice Blue',
+      darkGray: 'Dark Gray',
+      darkBlue: 'Dark Blue',
+      glassTitle: 'Liquid Glass Opacity',
+      glassDesc: 'Adjust ios27 Liquid Glass translucency in real time (Clear ↔ Frosted)',
+      glassEdgeLow: 'Clear',
+      glassEdgeHigh: 'Frosted',
+      glassAria: 'ios27 Liquid Glass opacity',
+      tintTitle: 'ios27 Custom Tint',
+      tintDesc: 'Tint the monochrome frosted base (Black in light / White in dark, 0% = pure mono)',
+      tintSwatchesAria: 'Tint swatches',
+      tintMono: 'Default Mono (Black in light / White in dark)',
+      tintBlue: 'Apple Blue #007AFF',
+      tintAmber: 'Amber #D97757',
+      tintEmerald: 'Emerald #10B981',
+      tintViolet: 'Violet #8B5CF6',
+      tintRose: 'Rose #EC4899',
+      tintPickerTitle: 'Custom Color',
+      tintPickerAria: 'Custom color',
+      tintSliderAria: 'ios27 tint strength',
+      langTitle: 'Interface Language',
+      langDesc: 'Switch between Chinese localization and original English instantly'
+    }
+  };
+
+  function syncSettingsRowLocale(row) {
+    if (!row) return;
+    const lang = isI18nZh() ? 'zh' : 'en';
+    const t = SETTINGS_LOCALE[lang];
+    row.setAttribute('data-ag-lang', lang);
+    const setText = (sel, txt) => {
+      const el = row.querySelector(sel);
+      if (el && el.textContent !== txt) el.textContent = txt;
+    };
+    const setAttr = (sel, attr, val) => {
+      const el = row.querySelector(sel);
+      if (el && el.getAttribute(attr) !== val) el.setAttribute(attr, val);
+    };
+    setText('[data-ag-lbl="themeTitle"]', t.themeTitle);
+    setText('[data-ag-lbl="themeDescLight"]', t.themeDescLight);
+    setText('[data-ag-lbl="themeDescDark"]', t.themeDescDark);
+    setText('[data-ag-set-preset="native"]', t.native);
+    setText('[data-ag-set-preset="warm-paper"]', t.warmPaper);
+    setText('[data-ag-set-preset="ice-blue"]', t.iceBlue);
+    setText('[data-ag-set-dark-preset="native"]', t.native);
+    setText('[data-ag-set-dark-preset="dark-gray"]', t.darkGray);
+    setText('[data-ag-set-dark-preset="dark-blue"]', t.darkBlue);
+    setText('[data-ag-lbl="glassTitle"]', t.glassTitle);
+    setText('[data-ag-lbl="glassDesc"]', t.glassDesc);
+    setText('[data-ag-lbl="glassEdgeLow"]', t.glassEdgeLow);
+    setText('[data-ag-lbl="glassEdgeHigh"]', t.glassEdgeHigh);
+    setAttr('#ag-ios27-glass-slider', 'aria-label', t.glassAria);
+    setText('[data-ag-lbl="tintTitle"]', t.tintTitle);
+    setText('[data-ag-lbl="tintDesc"]', t.tintDesc);
+    setAttr('.ag-tint-swatches', 'aria-label', t.tintSwatchesAria);
+    setAttr('[data-ag-tint-swatch="mono"]', 'title', t.tintMono);
+    setAttr('[data-ag-tint-swatch="#007AFF"]', 'title', t.tintBlue);
+    setAttr('[data-ag-tint-swatch="#D97757"]', 'title', t.tintAmber);
+    setAttr('[data-ag-tint-swatch="#10B981"]', 'title', t.tintEmerald);
+    setAttr('[data-ag-tint-swatch="#8B5CF6"]', 'title', t.tintViolet);
+    setAttr('[data-ag-tint-swatch="#EC4899"]', 'title', t.tintRose);
+    setAttr('.ag-tint-picker-wrap', 'title', t.tintPickerTitle);
+    setAttr('#ag-ios27-tint-picker', 'aria-label', t.tintPickerAria);
+    setAttr('#ag-ios27-tint-slider', 'aria-label', t.tintSliderAria);
+    const langSwitch = document.getElementById('ag-settings-lang-switch');
+    if (langSwitch) {
+      langSwitch.setAttribute('aria-label', t.langTitle);
+      langSwitch.setAttribute('title', t.langDesc);
+    }
+  }
+
+  function mountThemeRowLangSwitch(rowContainer, themeAnchor) {
+    if (!rowContainer) return;
+    const lang = isI18nZh() ? 'zh' : 'en';
+    const t = SETTINGS_LOCALE[lang];
+    const existing = rowContainer.querySelector('#ag-settings-lang-switch');
+    const syncMargin = (el) => {
+      try {
+        const cs = typeof getComputedStyle === 'function' ? getComputedStyle(rowContainer) : null;
+        const rowGap = cs ? parseFloat(cs.columnGap || cs.gap || '0') || 0 : 0;
+        el.style.marginRight = Math.round(6 - rowGap) + 'px';
+      } catch (e) {
+        el.style.marginRight = '6px';
+      }
+    };
+    if (existing) {
+      if (existing.getAttribute('data-ag-ver') === 'lang-switch-v2') {
+        existing.setAttribute('aria-label', t.langTitle);
+        existing.setAttribute('title', t.langDesc);
+        syncMargin(existing);
+        return;
+      }
+      existing.remove();
+    }
+    const langSwitch = document.createElement('div');
+    langSwitch.id = 'ag-settings-lang-switch';
+    langSwitch.className = 'ag-lang-seg ag-settings-lang-switch';
+    langSwitch.setAttribute('role', 'group');
+    langSwitch.setAttribute('data-ag-ver', 'lang-switch-v2');
+    langSwitch.setAttribute('aria-label', t.langTitle);
+    langSwitch.setAttribute('title', t.langDesc);
+    langSwitch.innerHTML =
+      '<button type="button" class="ag-lang-seg-btn" data-ag-set-i18n="true">中</button>' +
+      '<button type="button" class="ag-lang-seg-btn" data-ag-set-i18n="false">EN</button>';
+    langSwitch.addEventListener('click', (e) => {
+      if (typeof window.__ag_settings_preset_click_fn === 'function') {
+        window.__ag_settings_preset_click_fn(e);
+      }
+    });
+    const rightControl = rowContainer.lastElementChild;
+    if (
+      rightControl &&
+      rightControl !== themeAnchor &&
+      (!themeAnchor || !rightControl.contains(themeAnchor)) &&
+      rightControl.id !== 'ag-settings-lang-switch'
+    ) {
+      rowContainer.insertBefore(langSwitch, rightControl);
+    } else {
+      rowContainer.appendChild(langSwitch);
+    }
+    syncMargin(langSwitch);
+  }
+
+  function findSettingsThemeRow(dialog) {
+    const spans = dialog.querySelectorAll('span, div, label, h3, h4');
+    let themeAnchor = null;
+    for (let i = 0; i < spans.length; i++) {
+      const el = spans[i];
+      if (el.children.length > 0) continue;
+      const txt = (el.textContent || '').trim();
+      if (txt === '主题模式' || txt === 'Theme') {
+        themeAnchor = el;
+        break;
+      }
+    }
+    if (!themeAnchor) return null;
+    const rowContainer = themeAnchor.closest('div.flex.items-center.justify-between') || themeAnchor.parentElement?.parentElement;
+    if (!rowContainer || !rowContainer.parentElement) return null;
+    return { themeAnchor, rowContainer };
+  }
+
   function mountSettingsThemeSwitcher() {
     try {
       const dialog = document.querySelector('[role="dialog"]');
       if (!dialog) return;
       const existingRow = dialog.querySelector('#ag-settings-preset-row');
       if (existingRow) {
-        if (existingRow.getAttribute('data-ag-ver') === 'theme-switcher-v8') {
+        if (existingRow.getAttribute('data-ag-ver') === 'theme-switcher-v10') {
+          const prevRow = existingRow.previousElementSibling;
+          if (prevRow) {
+            mountThemeRowLangSwitch(prevRow, null);
+          } else {
+            const found = findSettingsThemeRow(dialog);
+            if (found) mountThemeRowLangSwitch(found.rowContainer, found.themeAnchor);
+          }
+          const targetLang = isI18nZh() ? 'zh' : 'en';
+          if (existingRow.getAttribute('data-ag-lang') !== targetLang) {
+            syncSettingsRowLocale(existingRow);
+          }
           if (document.documentElement.getAttribute('data-ag-tint-dragging') !== 'true') {
             syncGlassOpacityVars();
             syncIosTintVars();
@@ -1420,33 +1685,23 @@
         }
         existingRow.remove();
       }
-      const spans = dialog.querySelectorAll('span, div, label, h3, h4');
-      let themeAnchor = null;
-      for (let i = 0; i < spans.length; i++) {
-        const el = spans[i];
-        if (el.children.length > 0) continue;
-        const txt = (el.textContent || '').trim();
-        if (txt === '主题模式' || txt === 'Theme') {
-          themeAnchor = el;
-          break;
-        }
-      }
-      if (!themeAnchor) return;
-      const rowContainer = themeAnchor.closest('div.flex.items-center.justify-between') || themeAnchor.parentElement?.parentElement;
-      if (!rowContainer || !rowContainer.parentElement) return;
+      const found = findSettingsThemeRow(dialog);
+      if (!found) return;
+      const { themeAnchor, rowContainer } = found;
+      mountThemeRowLangSwitch(rowContainer, themeAnchor);
 
       const curAlpha = syncGlassOpacityVars();
       const curTint = syncIosTintVars();
       const row = document.createElement('div');
       row.id = 'ag-settings-preset-row';
       row.className = 'ag-settings-preset-row';
-      row.setAttribute('data-ag-ver', 'theme-switcher-v8');
+      row.setAttribute('data-ag-ver', 'theme-switcher-v10');
       row.innerHTML =
         '<div class="ag-settings-preset-main">' +
         '<div class="ag-settings-preset-info">' +
-        '<span class="ag-settings-preset-title">内置主题</span>' +
-        '<span class="ag-settings-preset-desc ag-preset-light-only">当前浅色模式 · 原生可在下方「浅色主题」改色</span>' +
-        '<span class="ag-settings-preset-desc ag-preset-dark-only">当前深色模式 · 原生可在下方「深色主题」改色</span>' +
+        '<span class="ag-settings-preset-title" data-ag-lbl="themeTitle">内置主题</span>' +
+        '<span class="ag-settings-preset-desc ag-preset-light-only" data-ag-lbl="themeDescLight">当前浅色模式 · 原生可在下方「浅色主题」改色</span>' +
+        '<span class="ag-settings-preset-desc ag-preset-dark-only" data-ag-lbl="themeDescDark">当前深色模式 · 原生可在下方「深色主题」改色</span>' +
         '</div>' +
         '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex-shrink:0;max-width:100%">' +
         '<div class="ag-tt-preset-group ag-settings-preset-btns ag-preset-light-only">' +
@@ -1465,15 +1720,15 @@
         '</div>' +
         '<div id="ag-settings-glass-row" class="ag-settings-glass-row ag-ios27-only">' +
         '<div class="ag-settings-preset-info">' +
-        '<span class="ag-settings-preset-title">Liquid Glass 玻璃透明度</span>' +
-        '<span class="ag-settings-preset-desc">实时热调节 ios27 液态玻璃通透质感（超透 ↔ 雾化）</span>' +
+        '<span class="ag-settings-preset-title" data-ag-lbl="glassTitle">Liquid Glass 玻璃透明度</span>' +
+        '<span class="ag-settings-preset-desc" data-ag-lbl="glassDesc">实时热调节 ios27 液态玻璃通透质感（超透 ↔ 雾化）</span>' +
         '</div>' +
         '<div class="ag-glass-slider-wrap">' +
-        '<span class="ag-glass-edge-lbl">超透</span>' +
+        '<span class="ag-glass-edge-lbl" data-ag-lbl="glassEdgeLow">超透</span>' +
         '<input type="range" id="ag-ios27-glass-slider" class="ag-glass-slider" min="0.20" max="0.92" step="0.02" value="' +
         curAlpha.toFixed(2) +
         '" aria-label="ios27 玻璃透明度" />' +
-        '<span class="ag-glass-edge-lbl">雾化</span>' +
+        '<span class="ag-glass-edge-lbl" data-ag-lbl="glassEdgeHigh">雾化</span>' +
         '<span id="ag-ios27-glass-value" class="ag-glass-val-badge">' +
         formatGlassOpacityLabel(curAlpha) +
         '</span>' +
@@ -1481,8 +1736,8 @@
         '</div>' +
         '<div id="ag-settings-tint-row" class="ag-settings-glass-row ag-ios27-only">' +
         '<div class="ag-settings-preset-info">' +
-        '<span class="ag-settings-preset-title">ios27 自主调色</span>' +
-        '<span class="ag-settings-preset-desc">基于黑白磨砂底座实时染色（浅色默认黑 / 深色默认白，默认 20%，滑至 0% 即纯净无色）</span>' +
+        '<span class="ag-settings-preset-title" data-ag-lbl="tintTitle">ios27 自主调色</span>' +
+        '<span class="ag-settings-preset-desc" data-ag-lbl="tintDesc">基于黑白磨砂底座实时染色（浅色默认黑 / 深色默认白，默认 20%，滑至 0% 即纯净无色）</span>' +
         '</div>' +
         '<div class="ag-tint-controls">' +
         '<div class="ag-tint-swatches" role="group" aria-label="快捷调色板">' +
@@ -1509,6 +1764,7 @@
         '</span>' +
         '</div>' +
         '</div>';
+      syncSettingsRowLocale(row);
       row.addEventListener('click', (e) => {
         const swatchBtn = e.target && e.target.closest ? e.target.closest('[data-ag-tint-swatch]') : null;
         if (swatchBtn) {
@@ -2146,6 +2402,8 @@
   }
 
   let scanBodyFn = null;
+  let i18nEngineStarted = false;
+  let stopI18nClearDirtyFn = null;
   const I18N_OBS_OPTS = {
     childList: true,
     subtree: true,
@@ -2154,7 +2412,24 @@
     attributeFilter: ['title', 'aria-label', 'placeholder', 'aria-describedby']
   };
 
-  if (MODULES.i18n) {
+  function ensureI18nEngineStarted() {
+    if (i18nEngineStarted) {
+      if (isI18nZh() && document.body) {
+        if (typeof scanBodyFn === 'function') {
+          try {
+            scanBodyFn(document.body);
+          } catch (e) {}
+        }
+        if (window.__ag_i18n_observer) {
+          try {
+            window.__ag_i18n_observer.disconnect();
+            window.__ag_i18n_observer.observe(document.body, I18N_OBS_OPTS);
+          } catch (e) {}
+        }
+      }
+      return;
+    }
+    i18nEngineStarted = true;
     function splitTopLevelSelectors(selStr) {
       const parts = [];
       let cur = '';
@@ -2832,6 +3107,10 @@
         clearTimeout(fallbackTimer);
         fallbackTimer = null;
       }
+      if (!isI18nZh()) {
+        dirtyRoots.clear();
+        return;
+      }
       if (dirtyRoots.size === 0) return;
 
       if (dirtyRoots.size > 200) {
@@ -2917,6 +3196,7 @@
     }
 
     window.__ag_i18n_observer = new MutationObserver((mutations) => {
+      if (!isI18nZh()) return;
       const batchSafeSet = new Set();
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
@@ -2951,9 +3231,39 @@
       }
     });
 
+    stopI18nClearDirtyFn = () => {
+      dirtyRoots.clear();
+      pending = false;
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
+
     if (document.body) {
       window.__ag_i18n_observer.observe(document.body, I18N_OBS_OPTS);
     }
+  }
+
+  function stopI18nEngine() {
+    if (window.__ag_i18n_observer) {
+      try {
+        window.__ag_i18n_observer.disconnect();
+      } catch (e) {}
+    }
+    if (typeof stopI18nClearDirtyFn === 'function') {
+      stopI18nClearDirtyFn();
+    }
+    if (document.body) {
+      restoreAllTranslations(document.body);
+    }
+  }
+
+  window.__ag_start_i18n_fn = ensureI18nEngineStarted;
+  window.__ag_stop_i18n_fn = stopI18nEngine;
+
+  if (isI18nZh()) {
+    ensureI18nEngineStarted();
   } else if (document.body) {
     // 若用户在配置中关闭了 i18n 模块，实时将已翻译的文本与属性还原为原始英文
     restoreAllTranslations(document.body);
@@ -2993,19 +3303,9 @@
       if (document.body) {
         scanModelTooltipsInTree(document.body);
       }
-      if (MODULES.i18n && document.body) {
-        if (typeof scanBodyFn === 'function') {
-          try {
-            scanBodyFn(document.body);
-          } catch (e) {}
-        }
-        if (window.__ag_i18n_observer) {
-          try {
-            window.__ag_i18n_observer.disconnect();
-            window.__ag_i18n_observer.observe(document.body, I18N_OBS_OPTS);
-          } catch (e) {}
-        }
-      } else if (!MODULES.i18n && document.body) {
+      if (isI18nZh() && document.body) {
+        ensureI18nEngineStarted();
+      } else if (!isI18nZh() && document.body) {
         restoreAllTranslations(document.body);
       }
       window.__ag_body_ready = true;
@@ -3030,6 +3330,7 @@
     syncPreset: syncThemePreset,
     applyGlassOpacity,
     applyIosTint,
+    applyI18n: applyI18nEnabled,
     ensureMetricsPill,
     onCleanup(fn) {
       if (typeof fn === 'function') {

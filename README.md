@@ -4,14 +4,14 @@
 
 <p>
   <strong>面向 Antigravity Desktop 的独立纯 TypeScript Hermes 同构模型接入引擎、统一 5 档思考路由与 iOS 27 液态玻璃主题全栈补丁</strong><br>
-  <em>Standalone Pure-TypeScript Hermes-Compatible Model Gateway, Unified 5-Level Reasoning Router &amp; Liquid Glass UI/i18n/Metrics Patch for Antigravity Desktop (2.33.0–2.37.0).</em>
+  <em>Standalone Pure-TypeScript Hermes-Compatible Model Gateway, Unified 5-Level Reasoning Router &amp; Liquid Glass UI/i18n/Metrics Patch for Antigravity Desktop (2.33.0–2.38.0).</em>
 </p>
 
 <p>
   <a href="https://github.com/Luofeng-Cloud/antigravity-api-patch/actions/workflows/ci.yml">
     <img src="https://github.com/Luofeng-Cloud/antigravity-api-patch/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI">
   </a>
-  <img src="https://img.shields.io/badge/Antigravity-2.33.0--2.37.0-111827?style=flat-square" alt="Antigravity 2.33.0-2.37.0">
+  <img src="https://img.shields.io/badge/Antigravity-2.33.0--2.38.0-111827?style=flat-square" alt="Antigravity 2.33.0-2.38.0">
   <img src="https://img.shields.io/badge/TypeScript-Pure_TS-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.12.0-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 22.12.0">
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-4B5563?style=flat-square" alt="Cross-Platform">
@@ -87,7 +87,7 @@
 
 ## ✨ 项目定位与核心亮点
 
-本项目为独立桌面版 **Antigravity Desktop（已实测适配 `2.33.0`–`2.37.0`）** 提供一套**100% 独立、零 Python 依赖、声明式配置与可逆增量注入**的第三方大模型接入与 UI 增强体系。它原生内嵌 Hermes 同构配置引擎（`hermes_models.yaml` + `.env`）、免重启热刷新链路、全厂商 4 层通用思考路由与流内泛 400 自动降级学习代理、官方 Cloud Code 容错透传层，以及纯运行时 CDP 昼夜液态玻璃主题、全界面汉化与实时遥测守护进程。
+本项目为独立桌面版 **Antigravity Desktop（已实测适配 `2.33.0`–`2.38.0`）** 提供一套**100% 独立、零 Python 依赖、声明式配置与可逆增量注入**的第三方大模型接入与 UI 增强体系。它原生内嵌 Hermes 同构配置引擎（`hermes_models.yaml` + `.env`）、免重启热刷新链路、全厂商 4 层通用思考路由与流内泛 400 自动降级学习代理、官方 Cloud Code 容错透传层，以及纯运行时 CDP 昼夜液态玻璃主题、全界面汉化（支持局内一键切换原版英文）与实时遥测守护进程。
 
 | 能力维度 | 传统接入 / 手动魔改方案 | 本项目方案（Standalone Hermes-Compatible Patch） | 核心源码入口 |
 | :--- | :--- | :--- | :--- |
@@ -96,7 +96,7 @@
 | **5 档思考与全厂商 4 层自适应** | 不同厂商思考参数不兼容，选错档位直接 HTTP 400 或 SSE 流内 `Invalid request` 中断 | 保留原生 `>` **`Low / Medium / High / XHigh / Max` 五档**；优先透传 `/models` 的 `supportedEfforts`，统一拦截 HTTP `400/422`、SSE 首包 `chunk.error` 与非流式 JSON `error` 并执行保守试探降级，7 天持久化学习至 `runtime_effort_caps.json` | [`src/hermes/reasoningPolicy.ts`](api_model_integration/src/hermes/reasoningPolicy.ts)<br>[`src/proxy/customRequest.ts`](api_model_integration/src/proxy/customRequest.ts) |
 | **官方 Cloud Code 与缓存容错** | 切换模型后历史 `thoughtSignature` 失效报 400、缺省工具 ID 每轮随机变化击穿前缀缓存，或 Anthropic 协议缺少缓存断点 | 完整保留 **`thoughtSignature` 400 自动修复重发**、**确定性 SHA-256 工具调用 ID**（跨模型防前缀失效）、**Anthropic 标准 `cache_control` 断点 + 400 降级兜底**、原生目录磁盘缓存与 **Gemini 4 Long Decode 多跳续传** | [`src/proxy.ts`](api_model_integration/src/proxy.ts)<br>[`src/proxy/translators/anthropic.ts`](api_model_integration/src/proxy/translators/anthropic.ts) |
 | **内置浏览器 Chrome 风格网页翻译** | Antigravity 内置浏览器缺乏原生整页翻译，或悬浮窗遮挡网页正文与干扰 AI 浏览器子代理 | 隔离世界无损 DOM 翻译引擎（默认整页替换 + 0ms 还原原文 / 双语对照），地址栏原生嵌入 `G文` 按钮、Google 翻译优先 + Bing 自动回退 + 4000 条 LRU 缓存、右键菜单与 `Alt+T` 快捷键，并严格排除 `mcpAppViews`（`agy-mcp-app://`）及在 AI 子代理接管时自动静默 | [`src/browserTranslate.ts`](api_model_integration/src/browserTranslate.ts)<br>[`src/customPreload.ts`](api_model_integration/src/customPreload.ts) |
-| **昼夜主题、汉化与实时指标** | 硬改前端 bundle 易随小版本失效，且无法感知自定义模型上下文上限 | **纯运行时 CDP 非侵入守护进程**（`core/` 内核 + `user/` 2.5s 热重载），提供 `ios27` 液态玻璃/暖橙/冰蓝/深色预设、原型安全深度汉化、侧边栏与模型选择器冗余 Tooltip 抑制，以及基于 `node:sqlite` + `hermes_models.yaml` 的同行 `tok/s / TTFT / 压缩水位 / 费用` 胶囊 | [`theme-patch/core/daemon.mjs`](api_model_integration/theme-patch/core/daemon.mjs)<br>[`theme-patch/core/runtime.js`](api_model_integration/theme-patch/core/runtime.js) |
+| **昼夜主题、汉化与实时指标** | 硬改前端 bundle 易随小版本失效，且无法感知自定义模型上下文上限 | **纯运行时 CDP 非侵入守护进程**（`core/` 内核 + `user/` 2.5s 热重载），提供 `ios27` 液态玻璃/暖橙/冰蓝/深色预设、原型安全深度汉化（支持设置页 `主题模式` 行 `[中 \| EN]` 与指标卡片单键 **0ms 局内中英文无损切换**）、侧边栏与模型选择器冗余 Tooltip 抑制，以及基于 `node:sqlite` + `hermes_models.yaml` 的双语 `tok/s / TTFT / 压缩水位 / 费用` 胶囊 | [`theme-patch/core/daemon.mjs`](api_model_integration/theme-patch/core/daemon.mjs)<br>[`theme-patch/core/runtime.js`](api_model_integration/theme-patch/core/runtime.js) |
 | **部署安全性与可逆回滚** | 覆盖原厂文件难还原，安装目录残留备份易影响客户端自更新 | 增量 AST 修补 `app.asar` 与语言服务器，**原厂备份统一外置至 `~/.gemini/antigravity/patch-backups`**，内置 `deploy.mjs --check / --restore` 与批处理回滚原件防误删护栏 | [`scripts/deploy.mjs`](api_model_integration/scripts/deploy.mjs)<br>[`scripts/runtime-patch.mjs`](api_model_integration/scripts/runtime-patch.mjs) |
 
 ---
@@ -105,7 +105,7 @@
 
 ```mermaid
 flowchart TD
-    subgraph Client["Antigravity Desktop (Electron 2.33.0–2.37.0)"]
+    subgraph Client["Antigravity Desktop (Electron 2.33.0–2.38.0)"]
         UI["渲染层与两栏设置面板<br/>(customPreload.ts)"]
         IPC["主进程安全 IPC 桥 & 免重启热刷新<br/>(customIpc.ts · LS Connect RPC + Redux 同步)"]
         Desktop["运行时入口加固<br/>(desktop.ts · 恢复 CDP 调试端口)"]
@@ -126,7 +126,7 @@ flowchart TD
 
     subgraph ThemeDaemon["可选 CDP 主题与遥测守护进程 (theme-patch)"]
         Daemon["daemon.mjs<br/>(node:sqlite O(1) 增量遥测 + 2.5s 热重载)"]
-        Inject["runtime.js + theme.css + i18n.json<br/>(ios27 液态玻璃 / 深度汉化 / 实时指标胶囊)"]
+        Inject["runtime.js + theme.css + i18n.json<br/>(ios27 液态玻璃 / 中英实时切换 / 实时指标胶囊)"]
     end
 
     UI <-->|"配置读写 / 模型自动发现"| IPC
@@ -163,7 +163,7 @@ flowchart TD
 4. **内置浏览器 Chrome 风格网页翻译与 CDP 液态玻璃主题（`src/browserTranslate.ts`、`src/desktop.ts` & `theme-patch/`）**
    - `browserTranslate.ts` 在独立隔离世界（`TRANSLATE_ISOLATED_WORLD_ID = 9942`）运行无损 DOM 翻译，默认整页替换（`replace`）并支持 0ms 还原原文与双语对照；主进程 `net.fetch` 走系统代理绕过 CSP/CORS，默认 Google 翻译批量 POST 优先并在异常时无缝回退 Bing 翻译；渲染层在地址栏最右侧原生嵌入 `G文` 图标、提供右键菜单与 `Alt+T` / `Alt+Shift+T` 快捷键，且在 AI 浏览器子代理接管标签页时自动静默。
    - 补回 `2.33.0+` 客户端移除的默认 `--remote-debugging-port=0` 供 CDP 连接；修复内置浏览器透明打孔黑边、`2.35.2+` 顶栏一致、Windows `titleBarOverlay` 冷启动纯白块自愈、侧边栏展开态冗余 Tooltip 抑制，并取消最新一轮对话原生 `75cqh` 底部空白撑高。
-   - `theme-patch/core/daemon.mjs` 在 Node.js `>= 22.13.0` 自动解锁 `node:sqlite` `O(1)` 增量会话遥测，实时读取 `hermes_models.yaml` 上下文上限展示 `tok/s / TTFT / 压缩水位 / 费用` 胶囊，并支持 `user/` 层 2.5 秒热重载。
+   - `theme-patch/core/daemon.mjs` 在 Node.js `>= 22.13.0` 自动解锁 `node:sqlite` `O(1)` 增量会话遥测，实时读取 `hermes_models.yaml` 上下文上限展示 `tok/s / TTFT / 压缩水位 / 费用` 胶囊，支持 `user/` 层 2.5 秒热重载；并内置**局内中/英文即时切换**（外观界面 `主题模式` 行 `[ 中 | EN ]` 胶囊 + 指标悬停卡片右上角单键），切英文时秒级调用 `restoreAllTranslations` 无损还原官方英文，并同步将主题/指标自建 UI 切为英文后持久化至 `user/config.json`。
 
 ---
 
@@ -214,7 +214,7 @@ antigravity-api-patch/
 ### 1. 环境要求
 
 - **Node.js `>= 22.12.0`**（推荐 **`>= 22.13.0`**，以自动解锁主题补丁基于 `node:sqlite` 的实时会话指标胶囊）
-- 独立桌面版 **Antigravity Desktop**（已验证支持 **`2.33.0`–`2.37.0`**）
+- 独立桌面版 **Antigravity Desktop**（已验证支持 **`2.33.0`–`2.38.0`**）
 - 执行补丁注入或还原前，请先**完全关闭 Antigravity 客户端与 `language_server` 进程**
 
 > [!IMPORTANT]

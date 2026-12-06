@@ -881,26 +881,28 @@ function computeGlobalBillingSummary(conversationsDir, currentCascadeId, current
   return { todayKey, todayCost, todaySaved, todayChats, allCost, allSaved, allChats };
 }
 
-function getUpstreamHealthStatus(lastTtft) {
+function getUpstreamHealthStatus(lastTtft, isZh = true) {
   try {
     const dumpPath = path.join(os.homedir(), '.gemini', 'antigravity', 'last_custom_400_payload.json');
     const st = fs.statSync(dumpPath, { throwIfNoEntry: false });
     if (st && Date.now() - st.mtimeMs < 90000) {
       return {
         dotClass: 'ag-status-err',
-        title: '警告：检测到 90 秒内发生过自定义模型 400 请求错误（详见 last_custom_400_payload.json）'
+        title: isZh
+          ? '警告：检测到 90 秒内发生过自定义模型 400 请求错误（详见 last_custom_400_payload.json）'
+          : 'Warning: Custom model HTTP 400 error detected within last 90s (see last_custom_400_payload.json)'
       };
     }
   } catch {}
   if (lastTtft >= 6) {
     return {
       dotClass: 'ag-status-warn',
-      title: `首字响应偏慢 (${lastTtft.toFixed(2)}s)`
+      title: isZh ? `首字响应偏慢 (${lastTtft.toFixed(2)}s)` : `Slow TTFT (${lastTtft.toFixed(2)}s)`
     };
   }
   return {
     dotClass: 'ag-status-ok',
-    title: '上游通道响应正常'
+    title: isZh ? '上游通道响应正常' : 'Upstream healthy'
   };
 }
 
@@ -1206,63 +1208,88 @@ function escapeHtml(str) {
 
 let lastKnownModelName = '默认模型';
 
-function formatDisplayModelName(rawName) {
+function formatDisplayModelName(rawName, isZh = true) {
+  const fallback = isZh ? '默认模型' : 'Default Model';
   let s = String(rawName || '').trim();
-  if (!s) return '默认模型';
+  if (!s) return fallback;
   s = s.replace(/\(\s*([^()]+?)\s*-\s*(?:xhigh|extra|high|medium|low|minimal|thinking)\s*\)/gi, '($1)');
   s = s.replace(/\s*\(\s*(?:xhigh|extra|high|medium|low|minimal|thinking)\s*\)\s*$/i, '');
   s = s.replace(/\s+(?:XHigh|Extra|High|Medium|Low|Thinking)\s*$/i, '');
-  return s.trim() || '默认模型';
+  return s.trim() || fallback;
 }
 
-function buildTooltipHeaderHtml(healthDotClass, rawModelLabel, priceTitle, modelLabel) {
-  const modeToggleHtml = `<span class="ag-tt-mode-switch" role="group" aria-label="切换浅色/深色模式"><button type="button" class="ag-tt-mode-btn" data-ag-set-theme-mode="light" title="浅色模式" aria-label="浅色模式"><svg viewBox="0 -960 960 960" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M565-395q35-35 35-85t-35-85t-85-35t-85,35t-35,85t35,85t85,35t85-35ZM352.54-352.54Q300-405.08 300-480t52.54-127.46T480-660t127.46,52.54T660-480T607.46-352.54T480-300T352.54-352.54ZM200-450H50v-60H200v60Zm710,0H760v-60H910v60ZM450-760V-910h60v150H450Zm0,710V-200h60V-50H450ZM262.92-656.92l-93.69-90.46l42.38-44.38l90.23,92.69l-38.92,42.15ZM748.38-168.23l-90.85-93.31l39.54-41.54l93.69,90.46l-42.38,44.38ZM656.92-697.08l90.46-93.69l44.38,42.38l-92.69,90.23l-42.15-38.92ZM168.23-211.62l93.31-90.85l40.77,39.54l-90.08,94.08l-44-42.77ZM480-480Z"/></svg></button><button type="button" class="ag-tt-mode-btn" data-ag-set-theme-mode="dark" title="深色模式" aria-label="深色模式"><svg viewBox="0 -960 960 960" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M481.15-140q-141.67,0-240.83-99.17T141.16-480q0-135.77 92.11-232.88T458.84-818.08q8.61,0 16.92,0.62t16.31,1.85Q461.46-787 443.31-746.46T425.15-660q0,98.33 68.83,167.17T661.15-424q46.54,0 86.77-18.15t68.46-48.77q1.23,8 1.85,16.31t0.62,16.92q-7.69,133.46-104.81,225.57T481.15-140Zm0-60q88,0 158-48.5t102-126.5q-20,5-40,8t-40,3q-123,0-209.5-86.5T365.15-660q0-20 3-40t8-40q-78,32-126.5,102t-48.5,158q0,116 82,198t198,82Zm-10-270Z"/></svg></button></span>`;
-  return `<div class="ag-tt-hdr"><span class="ag-tt-badge" title="${escapeHtml(rawModelLabel + ' · ' + priceTitle)}"><span class="ag-status-dot ${healthDotClass}"></span>${escapeHtml(modelLabel)}</span><span class="ag-tt-hdr-right"><span class="ag-tt-preset-group ag-preset-light-only"><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="native">原生</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="ios-27-mono">ios27</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="warm-paper">暖橙</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="ice-blue">冰蓝</button></span><span class="ag-tt-preset-group ag-preset-dark-only"><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="native">原生</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="ios-27-mono">ios27</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="dark-gray">炭灰</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="dark-blue">深蓝</button></span>${modeToggleHtml}</span></div>`;
+function buildTooltipHeaderHtml(healthDotClass, rawModelLabel, priceTitle, modelLabel, isZh = true) {
+  const modeAria = isZh ? '切换浅色/深色模式' : 'Toggle light/dark mode';
+  const lightTitle = isZh ? '浅色模式' : 'Light mode';
+  const darkTitle = isZh ? '深色模式' : 'Dark mode';
+  const nativeLbl = isZh ? '原生' : 'Native';
+  const warmLbl = isZh ? '暖橙' : 'Warm';
+  const iceLbl = isZh ? '冰蓝' : 'Ice';
+  const grayLbl = isZh ? '炭灰' : 'Gray';
+  const blueLbl = isZh ? '深蓝' : 'Blue';
+  const langTitle = isZh ? '切换为原版英文界面 (English)' : '切换为简体中文界面 (Chinese)';
+  const langText = isZh ? '中' : 'EN';
+  const modeToggleHtml = `<span class="ag-tt-mode-switch" role="group" aria-label="${modeAria}"><button type="button" class="ag-tt-mode-btn" data-ag-set-theme-mode="light" title="${lightTitle}" aria-label="${lightTitle}"><svg viewBox="0 -960 960 960" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M565-395q35-35 35-85t-35-85t-85-35t-85,35t-35,85t35,85t85,35t85-35ZM352.54-352.54Q300-405.08 300-480t52.54-127.46T480-660t127.46,52.54T660-480T607.46-352.54T480-300T352.54-352.54ZM200-450H50v-60H200v60Zm710,0H760v-60H910v60ZM450-760V-910h60v150H450Zm0,710V-200h60V-50H450ZM262.92-656.92l-93.69-90.46l42.38-44.38l90.23,92.69l-38.92,42.15ZM748.38-168.23l-90.85-93.31l39.54-41.54l93.69,90.46l-42.38,44.38ZM656.92-697.08l90.46-93.69l44.38,42.38l-92.69,90.23l-42.15-38.92ZM168.23-211.62l93.31-90.85l40.77,39.54l-90.08,94.08l-44-42.77ZM480-480Z"/></svg></button><button type="button" class="ag-tt-mode-btn" data-ag-set-theme-mode="dark" title="${darkTitle}" aria-label="${darkTitle}"><svg viewBox="0 -960 960 960" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M481.15-140q-141.67,0-240.83-99.17T141.16-480q0-135.77 92.11-232.88T458.84-818.08q8.61,0 16.92,0.62t16.31,1.85Q461.46-787 443.31-746.46T425.15-660q0,98.33 68.83,167.17T661.15-424q46.54,0 86.77-18.15t68.46-48.77q1.23,8 1.85,16.31t0.62,16.92q-7.69,133.46-104.81,225.57T481.15-140Zm0-60q88,0 158-48.5t102-126.5q-20,5-40,8t-40,3q-123,0-209.5-86.5T365.15-660q0-20 3-40t8-40q-78,32-126.5,102t-48.5,158q0,116 82,198t198,82Zm-10-270Z"/></svg></button></span>`;
+  const langToggleHtml = `<button type="button" class="ag-tt-lang-btn" data-ag-toggle-i18n="1" title="${langTitle}" aria-label="${langTitle}">${langText}</button>`;
+  return `<div class="ag-tt-hdr"><span class="ag-tt-badge" title="${escapeHtml(rawModelLabel + ' · ' + priceTitle)}"><span class="ag-status-dot ${healthDotClass}"></span>${escapeHtml(modelLabel)}</span><span class="ag-tt-hdr-right"><span class="ag-tt-preset-group ag-preset-light-only"><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="native">${nativeLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="ios-27-mono">ios27</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="warm-paper">${warmLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="ice-blue">${iceLbl}</button></span><span class="ag-tt-preset-group ag-preset-dark-only"><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="native">${nativeLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="ios-27-mono">ios27</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="dark-gray">${grayLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="dark-blue">${blueLbl}</button></span>${modeToggleHtml}${langToggleHtml}</span></div>`;
 }
 
 function buildZeroMetricsPayload(cascadeId, conversationsDir, modelHint = '', sig = 'zero') {
+  const isZh = activeConfig.modules?.i18n !== false;
   const contextLimitTokens = activeConfig.contextLimit || 512000;
   const kBase = contextLimitTokens % 1000 === 0 ? 1000 : (contextLimitTokens % 1024 === 0 && contextLimitTokens >= 65536 ? 1024 : 1000);
   const totalK = contextLimitTokens / kBase;
-  const rawModelLabel = String(modelHint || lastKnownModelName || '默认模型').trim() || '默认模型';
-  const modelLabel = formatDisplayModelName(rawModelLabel);
+  const defaultModelName = isZh ? '默认模型' : 'Default Model';
+  const rawModelLabel = String(modelHint || lastKnownModelName || defaultModelName).trim() || defaultModelName;
+  const modelLabel = formatDisplayModelName(rawModelLabel, isZh);
   const priceSpec = resolveModelSpec(rawModelLabel);
-  const priceTitle = `估算单价($/1M): 输入 $${priceSpec.in} · 缓存 $${priceSpec.cache} · 输出 $${priceSpec.out}`;
-  const health = getUpstreamHealthStatus(0);
+  const priceTitle = isZh
+    ? `估算单价($/1M): 输入 $${priceSpec.in} · 缓存 $${priceSpec.cache} · 输出 $${priceSpec.out}`
+    : `Est. Price ($/1M): In $${priceSpec.in} · Cache $${priceSpec.cache} · Out $${priceSpec.out}`;
+  const health = getUpstreamHealthStatus(0, isZh);
   const globalBill = computeGlobalBillingSummary(conversationsDir, '', 0, 0);
 
   const inlineHtml = [
     `<span class="ag-status-dot ${health.dotClass}" title="${escapeHtml(health.title)}"></span>`,
     `<span>0 tok/s</span>`,
     `<span class="ag-sep">·</span>`,
-    `<span>首字 0.0s</span>`,
+    `<span>${isZh ? '首字' : 'TTFT'} 0.0s</span>`,
     `<span class="ag-sep">·</span>`,
-    `<span>上下文 0k/${fmtKInt(totalK)} <span class="ag-ctx-ok">(0%)</span></span>`,
+    `<span>${isZh ? '上下文' : 'Ctx'} 0k/${fmtKInt(totalK)} <span class="ag-ctx-ok">(0%)</span></span>`,
     `<span class="ag-sep">·</span>`,
     `<span class="ag-pill-cost">$0.00</span>`
   ].join('');
 
   const tooltipHtml = [
-    buildTooltipHeaderHtml(health.dotClass, rawModelLabel, priceTitle, modelLabel),
-    `<div class="ag-tt-row" title="当前空白对话尚未发起请求"><span class="ag-tt-lbl">响应速率</span><span class="ag-tt-val">实时 0.0 tok/s · 平均 0.0 tok/s · 首字延迟 0.00s</span></div>`,
-    `<div class="ag-tt-row ag-tt-sec-row"><span class="ag-tt-lbl">压缩水位</span><span class="ag-tt-val">0k / ${fmtKInt(totalK)} (<span class="ag-ctx-ok">0%</span>) · 剩余容量 ${fmtKDec(totalK)}</span></div>`,
+    buildTooltipHeaderHtml(health.dotClass, rawModelLabel, priceTitle, modelLabel, isZh),
+    isZh
+      ? `<div class="ag-tt-row" title="当前空白对话尚未发起请求"><span class="ag-tt-lbl">响应速率</span><span class="ag-tt-val">实时 0.0 tok/s · 平均 0.0 tok/s · 首字延迟 0.00s</span></div>`
+      : `<div class="ag-tt-row" title="No requests sent in this conversation yet"><span class="ag-tt-lbl">Speed</span><span class="ag-tt-val">Live 0.0 tok/s · Avg 0.0 tok/s · TTFT 0.00s</span></div>`,
+    isZh
+      ? `<div class="ag-tt-row ag-tt-sec-row"><span class="ag-tt-lbl">压缩水位</span><span class="ag-tt-val">0k / ${fmtKInt(totalK)} (<span class="ag-ctx-ok">0%</span>) · 剩余容量 ${fmtKDec(totalK)}</span></div>`
+      : `<div class="ag-tt-row ag-tt-sec-row"><span class="ag-tt-lbl">Context</span><span class="ag-tt-val">0k / ${fmtKInt(totalK)} (<span class="ag-ctx-ok">0%</span>) · Remaining ${fmtKDec(totalK)}</span></div>`,
     `<div class="ag-tt-bar"></div>`,
-    `<div class="ag-tt-row ag-tt-subrow"><span class="ag-tt-lbl">缓存构成</span><span class="ag-tt-val"><span class="ag-dot ag-dot-cache"></span>缓存命中 0k (0.0%) · <span class="ag-dot ag-ctx-ok"></span>新增输入 0k · 累计命中率 0.0%</span></div>`,
-    buildBillingTooltipRowHtml(0, 0, globalBill)
+    isZh
+      ? `<div class="ag-tt-row ag-tt-subrow"><span class="ag-tt-lbl">缓存构成</span><span class="ag-tt-val"><span class="ag-dot ag-dot-cache"></span>缓存命中 0k (0.0%) · <span class="ag-dot ag-ctx-ok"></span>新增输入 0k · 累计命中率 0.0%</span></div>`
+      : `<div class="ag-tt-row ag-tt-subrow"><span class="ag-tt-lbl">Cache</span><span class="ag-tt-val"><span class="ag-dot ag-dot-cache"></span>Cached 0k (0.0%) · <span class="ag-dot ag-ctx-ok"></span>New input 0k · Session hit 0.0%</span></div>`,
+    buildBillingTooltipRowHtml(0, 0, globalBill, isZh)
   ].join('');
 
   return {
     cascadeId,
     hasData: true,
     isZeroState: true,
-    sig: `${sig}|m:${rawModelLabel}|g:${globalBill.todayKey}:${globalBill.todayCost.toFixed(4)}:${globalBill.todaySaved.toFixed(4)}`,
+    sig: `${sig}|zh:${isZh ? 1 : 0}|m:${rawModelLabel}|g:${globalBill.todayKey}:${globalBill.todayCost.toFixed(4)}:${globalBill.todaySaved.toFixed(4)}`,
     inlineHtml,
     tooltipHtml
   };
 }
 
-function buildBillingTooltipRowHtml(totalCost, totalSaved, globalBill) {
-  return `<div class="ag-tt-row ag-tt-sec-row"><span class="ag-tt-lbl">累计费用</span><span class="ag-tt-val">本对话 <strong class="ag-tt-bill-total">${fmtCost(totalCost)}</strong>（<span class="ag-tt-saved">已省 ${fmtCost(totalSaved)}</span>） · 今日 <strong class="ag-tt-bill-total">${fmtCost(globalBill.todayCost)}</strong>（<span class="ag-tt-saved">已省 ${fmtCost(globalBill.todaySaved)}</span>）</span></div>`;
+function buildBillingTooltipRowHtml(totalCost, totalSaved, globalBill, isZh = true) {
+  if (isZh) {
+    return `<div class="ag-tt-row ag-tt-sec-row"><span class="ag-tt-lbl">累计费用</span><span class="ag-tt-val">本对话 <strong class="ag-tt-bill-total">${fmtCost(totalCost)}</strong>（<span class="ag-tt-saved">已省 ${fmtCost(totalSaved)}</span>） · 今日 <strong class="ag-tt-bill-total">${fmtCost(globalBill.todayCost)}</strong>（<span class="ag-tt-saved">已省 ${fmtCost(globalBill.todaySaved)}</span>）</span></div>`;
+  }
+  return `<div class="ag-tt-row ag-tt-sec-row"><span class="ag-tt-lbl">Cost</span><span class="ag-tt-val">Chat <strong class="ag-tt-bill-total">${fmtCost(totalCost)}</strong> (<span class="ag-tt-saved">Saved ${fmtCost(totalSaved)}</span>) · Today <strong class="ag-tt-bill-total">${fmtCost(globalBill.todayCost)}</strong> (<span class="ag-tt-saved">Saved ${fmtCost(globalBill.todaySaved)}</span>)</span></div>`;
 }
 
 function parseGenMetadataRow(r, stepUuidTs = null) {
@@ -1317,6 +1344,7 @@ function parseGenMetadataRow(r, stepUuidTs = null) {
 function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
   if (!DatabaseSync) return null;
   if (!cascadeId) return null;
+  const isZh = activeConfig.modules?.i18n !== false;
   if (cascadeId === '__home__' || !/^[0-9a-f-]{36}$/i.test(cascadeId)) {
     return buildZeroMetricsPayload(cascadeId, conversationsDir, modelHint, 'home');
   }
@@ -1325,7 +1353,7 @@ function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
   if (!sig) return buildZeroMetricsPayload(cascadeId, conversationsDir, modelHint, 'nosig');
 
   const cached = metricsCache.get(dbPath);
-  if (cached && cached.sig === sig && !cached.payload?.isZeroState) {
+  if (cached && cached.sig === sig && cached.isZh === isZh && !cached.payload?.isZeroState) {
     const globalBill = computeGlobalBillingSummary(
       conversationsDir,
       cascadeId,
@@ -1341,7 +1369,7 @@ function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
       ...cached.payload,
       tooltipHtml:
         cached.tooltipPrefixHtml +
-        buildBillingTooltipRowHtml(cached.totalCost, cached.totalSaved, globalBill)
+        buildBillingTooltipRowHtml(cached.totalCost, cached.totalSaved, globalBill, isZh)
     };
     setMetricsCache(dbPath, { ...cached, billSig, payload: refreshedPayload });
     return refreshedPayload;
@@ -1540,9 +1568,9 @@ function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
     const ctxClass = ctxPct >= 88 ? 'ag-ctx-crit' : ctxPct >= 75 ? 'ag-ctx-warn' : 'ag-ctx-ok';
     const lastCacheRate = last.ctx > 0 ? ((last.cacheRead / last.ctx) * 100).toFixed(1) : '0.0';
     const sessionCacheRate = totalIn + totalCache > 0 ? ((totalCache / (totalIn + totalCache)) * 100).toFixed(1) : '0.0';
-    const lastRawModelLabel = last.modelName || '默认模型';
+    const lastRawModelLabel = last.modelName || (isZh ? '默认模型' : 'Default Model');
     if (last.modelName) lastKnownModelName = last.modelName;
-    const lastModelLabel = formatDisplayModelName(last.modelName);
+    const lastModelLabel = formatDisplayModelName(last.modelName, isZh);
 
     const rawBarPct = last.ctx > 0 ? Math.min(100, Math.max(2, (last.ctx / effectiveLimit) * 100)) : 0;
     let cacheSegPct = 0;
@@ -1563,14 +1591,21 @@ function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
     }
 
     const priceSpec = last.priceSpec || resolveModelSpec(lastRawModelLabel);
-    const priceTitle = `估算单价($/1M): 输入 $${priceSpec.in} · 缓存 $${priceSpec.cache} · 输出 $${priceSpec.out}`;
-    const speedTitle = `${streamTps > 0 && streamTps <= 600 ? `流式 ${streamTps.toFixed(1)} tok/s · ` : ''}端到端 ${e2eTps.toFixed(1)} tok/s · 流式耗时 ${last.stream.toFixed(2)}s · 单步输出 ${fmtNum(last.outTok)} tok`;
+    const priceTitle = isZh
+      ? `估算单价($/1M): 输入 $${priceSpec.in} · 缓存 $${priceSpec.cache} · 输出 $${priceSpec.out}`
+      : `Est. Price ($/1M): In $${priceSpec.in} · Cache $${priceSpec.cache} · Out $${priceSpec.out}`;
+    const speedTitle = isZh
+      ? `${streamTps > 0 && streamTps <= 600 ? `流式 ${streamTps.toFixed(1)} tok/s · ` : ''}端到端 ${e2eTps.toFixed(1)} tok/s · 流式耗时 ${last.stream.toFixed(2)}s · 单步输出 ${fmtNum(last.outTok)} tok`
+      : `${streamTps > 0 && streamTps <= 600 ? `Stream ${streamTps.toFixed(1)} tok/s · ` : ''}E2E ${e2eTps.toFixed(1)} tok/s · Stream dur ${last.stream.toFixed(2)}s · Last out ${fmtNum(last.outTok)} tok`;
 
-    const health = getUpstreamHealthStatus(last.ttft);
-    const remainLabel =
-      ctxPct >= 88
+    const health = getUpstreamHealthStatus(last.ttft, isZh);
+    const remainLabel = isZh
+      ? ctxPct >= 88
         ? `<span class="ag-ctx-crit">即将触发压缩 · 剩余容量 ${fmtKDec(remainK)}</span>`
-        : `剩余容量 ${fmtKDec(remainK)}`;
+        : `剩余容量 ${fmtKDec(remainK)}`
+      : ctxPct >= 88
+      ? `<span class="ag-ctx-crit">Compaction soon · Remaining ${fmtKDec(remainK)}</span>`
+      : `Remaining ${fmtKDec(remainK)}`;
 
     const globalBill = computeGlobalBillingSummary(conversationsDir, cascadeId, totalCost, totalSaved, daily);
     const billSig = `${globalBill.todayKey}:${globalBill.todayCost.toFixed(4)}:${globalBill.todaySaved.toFixed(4)}`;
@@ -1579,9 +1614,9 @@ function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
       `<span class="ag-status-dot ${health.dotClass}" title="${escapeHtml(health.title)}"></span>`,
       `<span>${Math.round(displayTps)} tok/s</span>`,
       `<span class="ag-sep">·</span>`,
-      `<span>首字 ${last.ttft.toFixed(1)}s</span>`,
+      `<span>${isZh ? '首字' : 'TTFT'} ${last.ttft.toFixed(1)}s</span>`,
       `<span class="ag-sep">·</span>`,
-      `<span>上下文 ${fmtKCompact(usedK)}/${fmtKInt(totalK)} <span class="${ctxClass}">(${ctxPct}%)</span></span>`,
+      `<span>${isZh ? '上下文' : 'Ctx'} ${fmtKCompact(usedK)}/${fmtKInt(totalK)} <span class="${ctxClass}">(${ctxPct}%)</span></span>`,
       `<span class="ag-sep">·</span>`,
       `<span class="ag-pill-cost">${fmtCost(totalCost)}</span>`
     ].join('');
@@ -1595,13 +1630,19 @@ function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
     }
 
     const tooltipPrefixHtml = [
-      buildTooltipHeaderHtml(health.dotClass, lastRawModelLabel, priceTitle, lastModelLabel),
-      `<div class="ag-tt-row" title="${escapeHtml(speedTitle)}"><span class="ag-tt-lbl">响应速率</span><span class="ag-tt-val">实时 ${displayTps.toFixed(1)} tok/s · 平均 ${turnAvgTps.toFixed(1)} tok/s · 首字延迟 ${last.ttft.toFixed(2)}s</span></div>`,
-      `<div class="ag-tt-row ag-tt-sec-row"><span class="ag-tt-lbl">压缩水位</span><span class="ag-tt-val">${fmtKDec(usedK)} / ${fmtKInt(totalK)} (<span class="${ctxClass}">${ctxPct}%</span>) · ${remainLabel}</span></div>`,
+      buildTooltipHeaderHtml(health.dotClass, lastRawModelLabel, priceTitle, lastModelLabel, isZh),
+      isZh
+        ? `<div class="ag-tt-row" title="${escapeHtml(speedTitle)}"><span class="ag-tt-lbl">响应速率</span><span class="ag-tt-val">实时 ${displayTps.toFixed(1)} tok/s · 平均 ${turnAvgTps.toFixed(1)} tok/s · 首字延迟 ${last.ttft.toFixed(2)}s</span></div>`
+        : `<div class="ag-tt-row" title="${escapeHtml(speedTitle)}"><span class="ag-tt-lbl">Speed</span><span class="ag-tt-val">Live ${displayTps.toFixed(1)} tok/s · Avg ${turnAvgTps.toFixed(1)} tok/s · TTFT ${last.ttft.toFixed(2)}s</span></div>`,
+      isZh
+        ? `<div class="ag-tt-row ag-tt-sec-row"><span class="ag-tt-lbl">压缩水位</span><span class="ag-tt-val">${fmtKDec(usedK)} / ${fmtKInt(totalK)} (<span class="${ctxClass}">${ctxPct}%</span>) · ${remainLabel}</span></div>`
+        : `<div class="ag-tt-row ag-tt-sec-row"><span class="ag-tt-lbl">Context</span><span class="ag-tt-val">${fmtKDec(usedK)} / ${fmtKInt(totalK)} (<span class="${ctxClass}">${ctxPct}%</span>) · ${remainLabel}</span></div>`,
       `<div class="ag-tt-bar">${barSegments.join('')}</div>`,
-      `<div class="ag-tt-row ag-tt-subrow"><span class="ag-tt-lbl">缓存构成</span><span class="ag-tt-val"><span class="ag-dot ag-dot-cache"></span>缓存命中 ${fmtKDec(cacheK)} (${lastCacheRate}%) · <span class="ag-dot ${ctxClass}"></span>新增输入 ${fmtKDec(newK)} · 累计命中率 ${sessionCacheRate}%</span></div>`
+      isZh
+        ? `<div class="ag-tt-row ag-tt-subrow"><span class="ag-tt-lbl">缓存构成</span><span class="ag-tt-val"><span class="ag-dot ag-dot-cache"></span>缓存命中 ${fmtKDec(cacheK)} (${lastCacheRate}%) · <span class="ag-dot ${ctxClass}"></span>新增输入 ${fmtKDec(newK)} · 累计命中率 ${sessionCacheRate}%</span></div>`
+        : `<div class="ag-tt-row ag-tt-subrow"><span class="ag-tt-lbl">Cache</span><span class="ag-tt-val"><span class="ag-dot ag-dot-cache"></span>Cached ${fmtKDec(cacheK)} (${lastCacheRate}%) · <span class="ag-dot ${ctxClass}"></span>New input ${fmtKDec(newK)} · Session hit ${sessionCacheRate}%</span></div>`
     ].join('');
-    const tooltipHtml = tooltipPrefixHtml + buildBillingTooltipRowHtml(totalCost, totalSaved, globalBill);
+    const tooltipHtml = tooltipPrefixHtml + buildBillingTooltipRowHtml(totalCost, totalSaved, globalBill, isZh);
 
     const payload = {
       cascadeId,
@@ -1612,6 +1653,7 @@ function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
     };
     setMetricsCache(dbPath, {
       sig,
+      isZh,
       billSig,
       totalCost,
       totalSaved,
@@ -1789,11 +1831,12 @@ function attachTarget(target, endpoint) {
         if (!activeCascadeId) return;
 
         // 先在 Node 本地通过 statSync 检查 .db/.db-wal 签名，未变化则 0 WebSocket 通信直接返回
+        const isZhFlag = activeConfig.modules?.i18n !== false ? 1 : 0;
         const sig =
           activeCascadeId === '__home__'
             ? `home|m:${activeModelHint}`
             : getDbSignature(activeCascadeId, endpoint.conversationsDir) || `empty|m:${activeModelHint}`;
-        const sessionKey = `${activeCascadeId}@${sig}|d:${getLocalDayKey()}|gv:${globalBillVersion}`;
+        const sessionKey = `${activeCascadeId}@${sig}|d:${getLocalDayKey()}|gv:${globalBillVersion}|zh:${isZhFlag}`;
         if (!force && sessionKey === lastPushedHash) return;
 
         const payload = parseConversationMetrics(activeCascadeId, endpoint.conversationsDir, activeModelHint);
@@ -1811,7 +1854,7 @@ function attachTarget(target, endpoint) {
           expression: `window.__ag_render_metrics && window.__ag_render_metrics(${JSON.stringify(payload)})`,
           returnByValue: false
         });
-        lastPushedHash = `${activeCascadeId}@${sig}|d:${getLocalDayKey()}|gv:${globalBillVersion}`;
+        lastPushedHash = `${activeCascadeId}@${sig}|d:${getLocalDayKey()}|gv:${globalBillVersion}|zh:${isZhFlag}`;
       };
 
       const checkAndInject = async () => {
@@ -1859,6 +1902,26 @@ function attachTarget(target, endpoint) {
           }
           if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestMetrics') {
             const rawPayload = String(msg.params.payload || '').trim();
+            if (rawPayload.startsWith('i18n:')) {
+              const nextI18n = rawPayload.slice('i18n:'.length).trim() === 'true';
+              syncWriteUserConfig((curCfg) => {
+                if (!curCfg.modules || typeof curCfg.modules !== 'object') {
+                  curCfg.modules = {};
+                }
+                if (curCfg.modules.i18n === nextI18n) return false;
+                curCfg.modules.i18n = nextI18n;
+                return true;
+              });
+              if (activeConfig.modules && typeof activeConfig.modules === 'object') {
+                activeConfig.modules.i18n = nextI18n;
+              }
+              if (!isSyncing) {
+                setTimeout(() => {
+                  sync().catch(() => {});
+                }, 15);
+              }
+              return;
+            }
             if (rawPayload.startsWith('preset:')) {
               const nextPreset = rawPayload.slice('preset:'.length).trim();
               const LIGHT_TO_DARK = {
