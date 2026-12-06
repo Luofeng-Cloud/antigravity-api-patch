@@ -1,7 +1,7 @@
-# Google AI Pro 用户领取 300+10 美元赠金并获取 Vertex Gemini 4 API 教程（详细 GitHub 版）
+# 领取 300 美元赠金并获取 Vertex Gemini 4 API 教程
 
 > [!NOTE]
-> **适用对象**：已开通 **Google One AI Pro** 的用户，希望在**零超额现金扣费风险**的前提下，领取 **Google Cloud（GCP）300 美元试用赠金（90 天）+ 每月 10 美元开发者赠金**（合计约 `HK$2,432` / 约合 `310 美元`），并拿到可直接调用 **Gemini 4 全系模型**（`gemini-4-argon`、`gemini-4-carbon`、`gemini-4-neon`、`gemini-4-hydrogen`）的 **Vertex Express API Key（`AQ.` 开头）** 与 **Base URL**。
+> 在**零超额现金扣费风险**的前提下，领取 **Google Cloud（GCP）300 美元试用赠金（90 天）**（有 Google One AI Pro 订阅还可叠加每月 10 美元开发者赠金），并拿到可直接调用 **Gemini 4 全系模型**（`gemini-4-argon`、`gemini-4-carbon`、`gemini-4-neon`、`gemini-4-hydrogen`）的 **Vertex Express API Key（`AQ.` 开头）** 与 **Base URL**。
 
 ---
 
@@ -39,9 +39,9 @@
 
 ### 2. 从开发者福利页出发：完整领取流程
 
-1. **打开开发者福利页并加入 Google One**：
-   - 确认当前账号已开通 **Google One AI Pro**，访问 [Google Developer Program 福利页](https://me.developers.google.com/benefits)，点击加入 **Google One** 开发者福利入口，按引导进入结算账号创建页。
-   - 若使用香港卡（如 ZA Card），也可直接从香港区试用入口进入：`https://console.cloud.google.com/freetrial/signup/billing/HK`。
+1. **进入 Google Cloud 免费试用结算注册页**：
+   - 直接访问 [Google Cloud 免费试用](https://console.cloud.google.com/freetrial)（若使用香港卡如 ZA Card，可直接走香港区入口：`https://console.cloud.google.com/freetrial/signup/billing/HK`）。
+   - 如果账号同时开通了 **Google One AI Pro**，也可以先从 [Google Developer Program 福利页](https://me.developers.google.com/benefits) 加入 **Google One** 开发者福利入口进入。
 2. **添加付款信息并绑定银行卡验证**：
    - **资料类型**选 **个人**（可省去企业资质审核），**姓名**与卡面英文拼音大写一致，填写合规地址（香港地区无邮政编码可填 `999077`）。
    - **验证扣款与预付说明**：
@@ -51,8 +51,8 @@
    - 验证完成后点击 **【免费开始使用吧】** → 进入 Google Cloud 控制台欢迎页点击 **【免费试用】**。
    - 接着在控制台结算页面**将试用账号升级为完整账号**（不升级为正式账号，赠金无法正常调用 Gemini 4 模型），即可成功领到 **有效期 90 天的 300 美元赠金**。
    - （注：升级后原有赠金照常保留并优先抵扣，配合下文“强制执行支出上限”即可彻底避免超额扣费。）
-4. **返回福利页叠加领取每月 10 美元赠金**：
-   - 操作完成后返回 [Google Developer Program 福利页](https://me.developers.google.com/benefits)，找到 **「每月 10 美元的生成式 AI 和 Cloud 赠金」** 卡片；
+4. **（可选）叠加领取每月 10 美元赠金**：
+   - 如账号具备 Google Developer Program / Google One AI Pro 福利资格，完成后可前往 [Google Developer Program 福利页](https://me.developers.google.com/benefits)，找到 **「每月 10 美元的生成式 AI 和 Cloud 赠金」** 卡片；
    - 在底部下拉框中绑定刚才激活的 GCP 结算账号，勾选 **「始终使用此结算账号」** 并点击 **【应用】**。
 5. **欢迎页与明细核验**：
    - 领完后回到控制台欢迎页，即可清楚看到约 **`HK$2,432`（约合 `310 美元`）** 的赠金总额。
