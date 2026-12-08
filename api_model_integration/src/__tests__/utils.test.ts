@@ -179,6 +179,54 @@ describe('normalizeToolSchema', () => {
     });
     expect(normalizeToolSchema({ [keyword]: false })).toEqual({ [keyword]: false });
   });
+
+  it('maps Gemini Protobuf numeric Type enum values to lowercase JSON Schema types', () => {
+    const schema = {
+      type: 6,
+      properties: {
+        ByteOffset: { type: 3, description: 'Byte offset' },
+        Path: { type: 1 },
+        Ratio: { type: 2 },
+        Enabled: { type: 4 },
+        Tags: { type: 5, items: { type: 1 } },
+        NullableVal: { type: [3, 7] },
+        UnspecifiedScalar: { type: 0, description: 'Any' },
+        UnspecifiedString: { type: 'TYPE_UNSPECIFIED', description: 'Any' },
+        UnspecifiedMixed: { type: [0, 'TYPE_UNSPECIFIED', 3] },
+        UnspecifiedArrayOnly: { type: [0, 'TYPE_UNSPECIFIED'] },
+      },
+      anyOf: [{ type: 3 }, { type: 1 }],
+      default: { type: 3 },
+      enum: [{ type: 3 }],
+      required: ['Path'],
+    };
+    expect(normalizeToolSchema(schema)).toEqual({
+      type: 'object',
+      properties: {
+        ByteOffset: { type: 'integer', description: 'Byte offset' },
+        Path: { type: 'string' },
+        Ratio: { type: 'number' },
+        Enabled: { type: 'boolean' },
+        Tags: { type: 'array', items: { type: 'string' } },
+        NullableVal: { type: ['integer', 'null'] },
+        UnspecifiedScalar: { description: 'Any' },
+        UnspecifiedString: { description: 'Any' },
+        UnspecifiedMixed: { type: ['integer'] },
+        UnspecifiedArrayOnly: {},
+      },
+      anyOf: [{ type: 'integer' }, { type: 'string' }],
+      default: { type: 3 },
+      enum: [{ type: 3 }],
+      required: ['Path'],
+    });
+  });
+
+  it('adds empty properties when root type is Protobuf OBJECT (6) and preserves unknown numeric types', () => {
+    expect(normalizeToolSchema({ type: 6 })).toEqual({ type: 'object', properties: {} });
+    expect(normalizeToolSchema({ type: 99 })).toEqual({ type: 99 });
+    expect(normalizeToolSchema({ type: -1 })).toEqual({ type: -1 });
+    expect(normalizeToolSchema({ type: 1.5 })).toEqual({ type: 1.5 });
+  });
 });
 
 // ─── normalizeToolArgs ─────────────────────────────────────────────────────

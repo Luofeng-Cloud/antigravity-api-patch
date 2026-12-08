@@ -363,14 +363,44 @@ const SCHEMA_SINGLE_KEYWORDS = [
     'else',
     'contentSchema',
 ];
+const GEMINI_SCHEMA_TYPE_ENUM = {
+    1: 'string',
+    2: 'number',
+    3: 'integer',
+    4: 'boolean',
+    5: 'array',
+    6: 'object',
+    7: 'null',
+};
+function normalizeSchemaTypeValue(value) {
+    if (typeof value === 'string') {
+        const lower = value.toLowerCase();
+        return lower === 'type_unspecified' ? undefined : lower;
+    }
+    if (typeof value === 'number' && Number.isInteger(value)) {
+        if (value === 0)
+            return undefined;
+        return GEMINI_SCHEMA_TYPE_ENUM[value] ?? value;
+    }
+    return value;
+}
 function normalizeSchemaNode(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value))
         return;
     const schema = value;
-    if (typeof schema.type === 'string')
-        schema.type = schema.type.toLowerCase();
-    else if (Array.isArray(schema.type)) {
-        schema.type = schema.type.map((type) => (typeof type === 'string' ? type.toLowerCase() : type));
+    if (Array.isArray(schema.type)) {
+        const mapped = schema.type.map(normalizeSchemaTypeValue).filter((type) => type !== undefined);
+        if (mapped.length > 0)
+            schema.type = mapped;
+        else
+            delete schema.type;
+    }
+    else if (schema.type !== undefined) {
+        const mapped = normalizeSchemaTypeValue(schema.type);
+        if (mapped === undefined)
+            delete schema.type;
+        else
+            schema.type = mapped;
     }
     // Gemini's protobuf JSON can serialize these int64 bounds as decimal strings.
     // Do not silently round, truncate, or reinterpret malformed schema values.
@@ -424,16 +454,24 @@ function fixParamTypes(properties) {
         const val = properties[key];
         if (val && typeof val === 'object') {
             const obj = val;
-            if (typeof obj.type === 'string') {
-                obj.type = obj.type.toLowerCase();
+            if (obj.type !== undefined) {
+                const mapped = normalizeSchemaTypeValue(obj.type);
+                if (mapped === undefined)
+                    delete obj.type;
+                else
+                    obj.type = mapped;
             }
             if (obj.properties && typeof obj.properties === 'object') {
                 fixParamTypes(obj.properties);
             }
             if (obj.items && typeof obj.items === 'object') {
                 const items = obj.items;
-                if (typeof items.type === 'string') {
-                    items.type = items.type.toLowerCase();
+                if (items.type !== undefined) {
+                    const mapped = normalizeSchemaTypeValue(items.type);
+                    if (mapped === undefined)
+                        delete items.type;
+                    else
+                        items.type = mapped;
                 }
                 if (items.properties && typeof items.properties === 'object') {
                     fixParamTypes(items.properties);

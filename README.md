@@ -197,7 +197,7 @@ antigravity-api-patch/
     │   │   ├── geminiNativeAdapter.ts                 # Vertex Express / AI Studio 规范化与 Gemini 4 Long Decode 续传
     │   │   └── anthropicAdapter.ts                    # Claude 4.6+ / MiniMax M3 自适应思考适配
     │   ├── proxy/                                     # 代理子系统（customRequest、requestOptions、translators/{openai,anthropic,google}）
-    │   └── __tests__/                                 # 46 组 Vitest 单元与夹具部署测试（1,201 passed）
+    │   └── __tests__/                                 # 46 组 Vitest 单元与夹具部署测试（1,203 passed）
     ├── dist/                                          # 与 src/ 严格同步的预编译 JS 产物（CI 自动校验一致性）
     ├── scripts/                                       # deploy.mjs / runtime-patch.mjs / doctor.mjs / update-preflight.mjs
     ├── docs/                                          # compatibility / configuration / providers / feature-parity 专题文档
