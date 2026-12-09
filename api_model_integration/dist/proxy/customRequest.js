@@ -465,7 +465,6 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
     const artifactContext = (0, artifactMetadata_1.collectArtifactContext)(originalBody, toolSchemas);
     const controller = new AbortController();
     const { signal } = controller;
-    const requestId = (0, crypto_1.randomUUID)();
     controllers.add(controller);
     counts.requests += 1;
     counts.active += 1;

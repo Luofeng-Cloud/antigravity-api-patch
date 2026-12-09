@@ -134,7 +134,6 @@ import {
   modelReasoningContent,
   activeStreamContexts,
   translatedToolCalls,
-  stateTimestamps,
   startCleanupInterval,
   stopCleanupInterval,
 } from './proxy/shared';
@@ -186,6 +185,7 @@ function redactUrlForLog(rawUrl?: string): string {
 }
 
 export function getDataDirectory(): string {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
   return serviceDataDirectory || path.join(require('electron').app.getPath('home'), '.gemini', 'antigravity');
 }
 
@@ -250,8 +250,10 @@ function extractUpstream512kCheckpointer(upstream: unknown): { experiments: Reco
   if (!upstream || typeof upstream !== 'object' || Array.isArray(upstream)) return undefined;
   const modelsObj = (upstream as Record<string, unknown>).models;
   if (!modelsObj || typeof modelsObj !== 'object' || Array.isArray(modelsObj)) return undefined;
-  for (const entry of Object.values(modelsObj as Record<string, any>)) {
-    const rawStr = entry?.modelExperiments?.experiments?.CASCADE_USE_EXPERIMENT_CHECKPOINTER?.stringValue;
+  for (const entry of Object.values(modelsObj as Record<string, unknown>)) {
+    const experiments = (entry as { modelExperiments?: { experiments?: Record<string, { stringValue?: unknown }> } })
+      ?.modelExperiments?.experiments;
+    const rawStr = experiments?.CASCADE_USE_EXPERIMENT_CHECKPOINTER?.stringValue;
     if (typeof rawStr === 'string' && rawStr.includes('"512000"')) {
       return {
         experiments: {
@@ -775,7 +777,7 @@ const MAX_BUFFERED_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 function decompressBoundedBody(body: Buffer, contentEncoding: string): string {
   // Keep zlib lazy so minimal VM test harnesses without `zlib` can still load proxy.ts.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
   const zlib = require('zlib') as typeof import('zlib');
   const options = { maxOutputLength: MAX_BUFFERED_RESPONSE_BYTES };
   const decompressed =
@@ -1029,7 +1031,7 @@ function fileUriToLocalPath(uri: string): string {
   let nodeFileURLToPath: ((value: string | URL) => string) | undefined;
   try {
     // Keep `url` lazy so minimal VM test harnesses without `url` can load proxy.ts.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     nodeFileURLToPath = (require('url') as typeof import('url')).fileURLToPath;
   } catch {
     /* Minimal test VMs omit `url`; fall back to global WHATWG URL parsing below. */
@@ -1830,6 +1832,7 @@ export async function startProxy(options: ProxyStartOptions = {}): Promise<numbe
   languageServerRoutingEnabled = options.allowLanguageServerRouting !== false;
   shutdownGraceMs = options.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS;
   cloudCodeRouting = options.ideCloudCodeRouting ? new CloudCodeRouting() : undefined;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
   const requiredPort = options.port ?? getRequiredProxyPort(require('electron').app.getAppPath());
   const newServer = http.createServer((req, res) => {
     if (!guardLoopbackRequest(req, res, currentLanguageServerPort())) return;

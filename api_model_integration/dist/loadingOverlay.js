@@ -92,7 +92,7 @@ function attachLoadingOverlay(win, foregroundColor, backgroundColor) {
         try {
             win.contentView.removeChildView(view);
         }
-        catch (_) {
+        catch {
             // In case window was closed quickly
         }
         win.off('resize', updateBounds);

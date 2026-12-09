@@ -10,7 +10,7 @@ let installed = false;
 function resolveVendorLsCsrfToken() {
     for (const modPath of ['../languageServer', '../authBootstrap']) {
         try {
-            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
             const mod = require(modPath);
             const token = mod.getLsCsrfToken?.() || mod.getActiveLsCsrfToken?.();
             if (typeof token === 'string' && token.trim())
@@ -25,7 +25,7 @@ function resolveVendorLsCsrfToken() {
 function resolveVendorLsBaseUrl() {
     for (const modPath of ['../languageServer', '../authBootstrap']) {
         try {
-            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
             const mod = require(modPath);
             const baseUrl = mod.getLsBaseUrl?.() || mod.getActiveLsBaseUrl?.();
             if (typeof baseUrl === 'string' && baseUrl.trim())

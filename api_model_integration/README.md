@@ -37,7 +37,7 @@
 
 ## Run from Source
 
-Requires **Node.js 22.12.0+** and a supported standalone **Antigravity Desktop** installation (`2.33.0`–`2.37.0` verified). Always close Antigravity before deploying or restoring.
+Requires **Node.js 22.12.0+** and a supported standalone **Antigravity Desktop** installation (`2.33.0`–`2.39.0` verified). Always close Antigravity before deploying or restoring.
 
 ```sh
 npm ci --ignore-scripts

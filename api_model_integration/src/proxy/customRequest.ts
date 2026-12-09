@@ -51,6 +51,31 @@ import { resolveConfiguredSubagentModel } from './subagentModels';
 import { reasoningReplayCache } from './reasoningReplay';
 
 const circuits = new CircuitBreaker();
+interface UpstreamJsonPayload extends Record<string, unknown> {
+  error?: unknown;
+  type?: string;
+  choices?: Array<{
+    delta?: {
+      content?: unknown;
+      reasoning_content?: unknown;
+      reasoning?: unknown;
+      tool_calls?: Array<{ index?: number; function?: { arguments?: string } }>;
+    };
+    message?: {
+      tool_calls?: Array<{ function?: { arguments?: string } }>;
+    };
+    finish_reason?: string | null;
+  }>;
+  candidates?: Array<{
+    content?: { parts?: unknown[]; role?: string } & Record<string, unknown>;
+    finishReason?: string;
+  }>;
+  content?: unknown;
+  content_block?: { type?: string };
+  delta?: { text?: unknown; thinking?: unknown; partial_json?: unknown; stop_reason?: string };
+  usageMetadata?: Record<string, unknown>;
+}
+
 const controllers = new Set<AbortController>();
 const counts = {
   requests: 0,
@@ -468,7 +493,6 @@ export async function runCustomModelRequest(
   const artifactContext = collectArtifactContext(originalBody, toolSchemas);
   const controller = new AbortController();
   const { signal } = controller;
-  const requestId = randomUUID();
   controllers.add(controller);
   counts.requests += 1;
   counts.active += 1;
@@ -963,7 +987,7 @@ export async function runCustomModelRequest(
                 const data = dataLines.join('\n');
                 dataLines = [];
                 if (!data) return;
-                let chunk: Record<string, any>;
+                let chunk: UpstreamJsonPayload;
                 if (data.trim() === '[DONE]') {
                   terminal = true;
                   flushPendingTerminal();
@@ -1130,7 +1154,7 @@ export async function runCustomModelRequest(
             const readJsonBody = async (
               streamRes: http.IncomingMessage,
               allowReasoningRetry = false,
-            ): Promise<Record<string, any>> => {
+            ): Promise<UpstreamJsonPayload> => {
               let size = 0;
               const chunks: Buffer[] = [];
               for await (const bytes of streamRes) {
@@ -1138,7 +1162,7 @@ export async function runCustomModelRequest(
                 if (size > 20 * 1024 * 1024) throw new UpstreamError('Upstream response exceeds 20 MB.', 502, false);
                 chunks.push(bytes as Buffer);
               }
-              let parsedBody: Record<string, any>;
+              let parsedBody: UpstreamJsonPayload;
               try {
                 parsedBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
               } catch {
@@ -1163,7 +1187,7 @@ export async function runCustomModelRequest(
 
             let parsed = await readJsonBody(upstream, true);
             if (format === 'google' && maxLongDecodeHops > 1) {
-              const hops: Record<string, any>[] = [parsed];
+              const hops: UpstreamJsonPayload[] = [parsed];
               let token = extractContinuationToken(parsed);
               let hopCount = 0;
               while (token && hopCount + 1 < maxLongDecodeHops) {

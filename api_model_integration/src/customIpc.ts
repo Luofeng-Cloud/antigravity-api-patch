@@ -95,7 +95,7 @@ function markProxyFastRefresh(): void {
       liveRefreshRuntime.markFastRefresh(10_000);
       return;
     }
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     const proxyMod = require('./proxy') as { markLocalCatalogFastRefresh?: (ttlMs?: number) => void };
     proxyMod.markLocalCatalogFastRefresh?.(10_000);
   } catch {
@@ -117,7 +117,7 @@ function forceRefreshLanguageServerModels(port: number, csrfToken: string, proto
     };
     let transport: { request: typeof import('node:https').request } | undefined;
     try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
       transport = require(protocol === 'http:' ? 'http' : 'https') as {
         request: typeof import('node:https').request;
       };

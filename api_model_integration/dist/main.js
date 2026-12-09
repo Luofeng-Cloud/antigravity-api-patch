@@ -160,6 +160,7 @@ electron_1.app
             return;
         }
         if (details.url.includes('LanguageServerService/GetAvailableModels')) {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
             const proxyPort = require('./proxy').getProxyPort();
             if (proxyPort > 0) {
                 const redirectTarget = `http://127.0.0.1:${proxyPort}/GetAvailableModels?ls=${encodeURIComponent(details.url)}`;
@@ -255,7 +256,7 @@ electron_1.app
     // Initial window — opened once after the LS has successfully started.
     if (!HEADLESS) {
         (0, menu_1.setupApplicationMenu)(url);
-        const mainWindow = (0, utils_1.createWindow)(url);
+        (0, utils_1.createWindow)(url);
         if (electron_1.app.dock) {
             const dockMenu = electron_1.Menu.buildFromTemplate([
                 {

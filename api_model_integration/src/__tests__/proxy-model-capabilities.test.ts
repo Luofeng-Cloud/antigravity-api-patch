@@ -210,18 +210,22 @@ describe('custom model vision capability advertisement', () => {
 });
 
 describe('IDE Cloud Code catalog and picker groups', () => {
-  function customIds(response: Record<string, any>): string[] {
+  function customIds(response: {
+    models?: Record<string, unknown> | Array<{ name?: string }>;
+    availableModels?: Array<{ name?: string }>;
+    available_models?: Array<{ name?: string }>;
+  }): string[] {
     const collection = response.models || response.availableModels || response.available_models;
     return Array.isArray(collection)
       ? collection
-          .filter((model: any) => model.name?.startsWith('models/custom-'))
-          .map((model: any) => model.name.replace(/^models\//, ''))
-      : Object.keys(collection).filter((id) => id.startsWith('custom-'));
+          .filter((model): model is { name: string } => Boolean(model.name?.startsWith('models/custom-')))
+          .map((model) => model.name.replace(/^models\//, ''))
+      : Object.keys(collection || {}).filter((id) => id.startsWith('custom-'));
   }
-  function sortedIds(response: Record<string, any>): string[] {
-    return response.agentModelSorts.flatMap((sort: any) =>
-      (sort.groups || []).flatMap((group: any) => group.modelIds || []),
-    );
+  function sortedIds(response: {
+    agentModelSorts: Array<{ groups?: Array<{ modelIds?: string[] }> }>;
+  }): string[] {
+    return response.agentModelSorts.flatMap((sort) => (sort.groups || []).flatMap((group) => group.modelIds || []));
   }
   it.each([
     { models: {} },
@@ -330,7 +334,9 @@ describe('IDE Cloud Code catalog and picker groups', () => {
       displayName: 'Shared label',
       externalModelName: 'shared-upstream',
     });
-    const labels = Object.values(response.models).map((entry: any) => entry.displayName);
+    const labels = Object.values(response.models as Record<string, { displayName?: string }>).map(
+      (entry) => entry.displayName,
+    );
     expect(labels).toHaveLength(4);
     expect(new Set(labels).size).toBe(4);
     expect(response.models.native).toEqual(native.native);
@@ -384,7 +390,9 @@ describe('IDE Cloud Code catalog and picker groups', () => {
         );
         proxy = http.createServer(handler!);
         await new Promise<void>((resolve) => proxy!.listen(0, '127.0.0.1', resolve));
-        expect(new Set(Object.values(catalog.models).map((entry: any) => entry.model)).size).toBe(3);
+        expect(
+          new Set(Object.values(catalog.models as Record<string, { model?: string }>).map((entry) => entry.model)).size,
+        ).toBe(3);
         for (const model of models) {
           const slug = modelCatalog.catalogModelSlug(model, models);
           expect(catalog.models[slug].displayName).toBe(model.displayName);

@@ -132,6 +132,7 @@ function redactUrlForLog(rawUrl) {
     return (rawUrl || '').replace(/([?&](?:key|api[-_]?key|access_token|token)=)[^&#\s]+/gi, '$1[REDACTED]');
 }
 function getDataDirectory() {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     return serviceDataDirectory || path.join(require('electron').app.getPath('home'), '.gemini', 'antigravity');
 }
 function writeJsonAtomic(filename, value) {
@@ -186,7 +187,9 @@ function extractUpstream512kCheckpointer(upstream) {
     if (!modelsObj || typeof modelsObj !== 'object' || Array.isArray(modelsObj))
         return undefined;
     for (const entry of Object.values(modelsObj)) {
-        const rawStr = entry?.modelExperiments?.experiments?.CASCADE_USE_EXPERIMENT_CHECKPOINTER?.stringValue;
+        const experiments = entry
+            ?.modelExperiments?.experiments;
+        const rawStr = experiments?.CASCADE_USE_EXPERIMENT_CHECKPOINTER?.stringValue;
         if (typeof rawStr === 'string' && rawStr.includes('"512000"')) {
             return {
                 experiments: {
@@ -664,7 +667,7 @@ function rewriteCloudCodeThoughtSignatures(reqBody) {
 const MAX_BUFFERED_RESPONSE_BYTES = 16 * 1024 * 1024;
 function decompressBoundedBody(body, contentEncoding) {
     // Keep zlib lazy so minimal VM test harnesses without `zlib` can still load proxy.ts.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     const zlib = require('zlib');
     const options = { maxOutputLength: MAX_BUFFERED_RESPONSE_BYTES };
     const decompressed = contentEncoding === 'gzip'
@@ -902,7 +905,7 @@ function fileUriToLocalPath(uri) {
     let nodeFileURLToPath;
     try {
         // Keep `url` lazy so minimal VM test harnesses without `url` can load proxy.ts.
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
         nodeFileURLToPath = require('url').fileURLToPath;
     }
     catch {
@@ -1606,6 +1609,7 @@ async function startProxy(options = {}) {
     languageServerRoutingEnabled = options.allowLanguageServerRouting !== false;
     shutdownGraceMs = options.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS;
     cloudCodeRouting = options.ideCloudCodeRouting ? new cloudCodeRouting_1.CloudCodeRouting() : undefined;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     const requiredPort = options.port ?? (0, listen_1.getRequiredProxyPort)(require('electron').app.getAppPath());
     const newServer = http.createServer((req, res) => {
         if (!(0, loopbackSecurity_1.guardLoopbackRequest)(req, res, currentLanguageServerPort()))

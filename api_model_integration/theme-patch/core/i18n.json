@@ -894,5 +894,17 @@
   "Cancel (Cmd+D)": "取消生成 (Cmd+D)",
   "Cancel (⌘D)": "取消生成 (⌘D)",
   "Full Access": "完全访问",
-  "Full access": "完全访问"
+  "Full access": "完全访问",
+  "Save Image": "保存图片",
+  "Save image": "保存图片",
+  "Save Image As...": "图片另存为...",
+  "Save image as...": "图片另存为...",
+  "Relaunch": "重新启动",
+  "Relaunch to apply": "重启以生效",
+  "Relaunch to apply changes": "重启以应用更改",
+  "Relaunch Antigravity": "重启 Antigravity",
+  "System Tray": "系统托盘",
+  "Show in System Tray": "在系统托盘中显示",
+  "Show in Menu Bar": "在菜单栏中显示",
+  "Show Tray Icon": "显示托盘图标"
 }

@@ -96,7 +96,7 @@ function markProxyFastRefresh() {
             liveRefreshRuntime.markFastRefresh(10000);
             return;
         }
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
         const proxyMod = require('./proxy');
         proxyMod.markLocalCatalogFastRefresh?.(10000);
     }
@@ -116,7 +116,7 @@ function forceRefreshLanguageServerModels(port, csrfToken, protocol) {
         };
         let transport;
         try {
-            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
             transport = require(protocol === 'http:' ? 'http' : 'https');
         }
         catch {

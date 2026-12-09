@@ -493,7 +493,7 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
                 try {
                     args = tc.arguments ? JSON.parse(tc.arguments) : {};
                 }
-                catch (_e) {
+                catch {
                     args = {};
                 }
                 args = (0, utils_1.normalizeToolArgs)(tc.name, args, toolSchemas);

@@ -1,4 +1,4 @@
-import { type BrowserWindowInstance } from 'electron';
+import type { BrowserWindowInstance } from 'electron';
 interface KeybindingActions {
     createNewWindow(): void;
     onQuitRequested(): void;

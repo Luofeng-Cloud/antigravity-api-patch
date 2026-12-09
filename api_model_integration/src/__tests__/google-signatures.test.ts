@@ -57,12 +57,14 @@ describe('mapGeminiToGoogle thought signature sentinel', () => {
     for (const modelName of ['models/carbon-high', 'models/argon-high', 'models/hydrogen-high']) {
       const body = mapGeminiToGoogle(
         {
-          generationConfig: { thinkingConfig: { thinkingBudget: 32768 } } as any,
+          generationConfig: { thinkingConfig: { thinkingBudget: 32768 } } as Record<string, unknown>,
           contents: [{ role: 'model', parts: [{ functionCall: { name: 'read_file', args: {} } }] }],
         },
         modelName,
       );
-      expect((body.generationConfig as any)?.thinkingConfig).toEqual({ thinkingLevel: 'high' });
+      expect((body.generationConfig as { thinkingConfig?: unknown } | undefined)?.thinkingConfig).toEqual({
+        thinkingLevel: 'high',
+      });
       expect(body.contents?.[0].parts?.[0].thoughtSignature).toBe('skip_thought_signature_validator');
     }
   });

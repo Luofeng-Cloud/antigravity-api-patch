@@ -1,9 +1,7 @@
 declare namespace NodeJS {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   interface Process extends EventEmitter {
     resourcesPath: string;
   }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const process: Process;
   interface ErrnoException extends Error {
     code?: string;
@@ -36,17 +34,19 @@ declare namespace Electron {
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 declare class EventEmitter {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on(event: string, listener: (...args: any[]) => void): this;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   once(event: string, listener: (...args: any[]) => void): this;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   removeListener(event: string, listener: (...args: any[]) => void): this;
   removeAllListeners(event: string): this;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   emit(event: string, ...args: any[]): boolean;
 }
 
 declare module 'electron' {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   export const app: {
     getPath(name: string): string;
     getAppPath(): string;
@@ -59,6 +59,7 @@ declare module 'electron' {
       [key: string]: any;
     };
     requestSingleInstanceLock(): boolean;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     on(event: string, listener: (...args: any[]) => void): void;
     isDefaultProtocolClient(protocol: string): boolean;
     setAsDefaultProtocolClient(protocol: string): boolean;
@@ -75,8 +76,8 @@ declare module 'electron' {
     };
   };
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   export const protocol: {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     handle(scheme: string, handler: (request: any) => Promise<Response>): void;
     registerSchemesAsPrivileged(schemes: unknown[]): void;
   };
@@ -191,7 +192,6 @@ declare module 'electron' {
   };
 
   // Type-only export for function signatures that need BrowserWindow as a type
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   export type BrowserWindowType = BrowserWindowInstance;
 
   export const BrowserWindow: {
@@ -254,8 +254,11 @@ declare module 'electron' {
     closeDevTools(): void;
     toggleDevTools(): void;
     loadURL(url: string): Promise<void>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     on(channel: string, listener: (...args: any[]) => void): void;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     once(channel: string, listener: (...args: any[]) => void): void;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     removeListener(channel: string, listener: (...args: any[]) => void): void;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     setWindowOpenHandler(handler: (details: { url: string }) => any): void;

@@ -1441,7 +1441,11 @@ describe('real upstream HTTP routing', () => {
   });
 
   it('routes native Google JSON to the gateway alias and strips Cloud Code fields', async () => {
-    let captured: any;
+    let captured!: {
+      url?: string;
+      headers: http.IncomingHttpHeaders;
+      body: Record<string, unknown>;
+    };
     const upstream = await serve(async (req, res) => {
       captured = { url: req.url, headers: req.headers, body: await body(req) };
       res.end(
@@ -1602,10 +1606,14 @@ describe('provider and configuration contracts', () => {
         },
       ],
     };
-    const openai = translateRequest('openai', request, 'test', 'openai', 'isolated') as any;
-    expect(openai.messages[1].tool_call_id).toBe(openai.messages[0].tool_calls[0].id);
-    expect(openai.messages[2].tool_call_id).toBe(openai.messages[0].tool_calls[1].id);
-    const anthropic = translateRequest('anthropic', request, 'test', 'anthropic', 'isolated') as any;
+    const openai = translateRequest('openai', request, 'test', 'openai', 'isolated') as {
+      messages: Array<{ tool_call_id?: string; tool_calls?: Array<{ id: string }> }>;
+    };
+    expect(openai.messages[1].tool_call_id).toBe(openai.messages[0].tool_calls?.[0].id);
+    expect(openai.messages[2].tool_call_id).toBe(openai.messages[0].tool_calls?.[1].id);
+    const anthropic = translateRequest('anthropic', request, 'test', 'anthropic', 'isolated') as {
+      messages: Array<{ content: Array<{ id?: string; tool_use_id?: string }> }>;
+    };
     expect(anthropic.messages[1].content[0].tool_use_id).toBe(anthropic.messages[0].content[0].id);
     expect(anthropic.messages[1].content[1].tool_use_id).toBe(anthropic.messages[0].content[1].id);
     expect(
