@@ -45,7 +45,8 @@ jobs:
       - run: node --check theme-patch/core/daemon.mjs
       - run: node --check theme-patch/core/runtime.js
       - name: Verify theme-patch manifest integrity
-        run: node -e "const fs=require('fs'),c=require('crypto'),p=require('path');const dir='theme-patch/core';const m=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));JSON.parse(fs.readFileSync(p.join(dir,'i18n.json'),'utf8'));for(const [f,e] of Object.entries(m.files)){const b=fs.readFileSync(p.join(dir,f));const h=c.createHash('sha256').update(b).digest('hex');if(b.length!==e.bytes||h!==e.sha256)throw new Error('manifest mismatch: '+f);}"
+        run: |
+          node -e "const fs=require('fs'),c=require('crypto'),p=require('path');const dir='theme-patch/core';const m=JSON.parse(fs.readFileSync(p.join(dir,'manifest.json'),'utf8'));JSON.parse(fs.readFileSync(p.join(dir,'i18n.json'),'utf8'));for(const [f,e] of Object.entries(m.files)){const b=fs.readFileSync(p.join(dir,f));const h=c.createHash('sha256').update(b).digest('hex');if(b.length!==e.bytes||h!==e.sha256)throw new Error('manifest mismatch: '+f);}"
       - name: Unit and fixture deployment tests
         env:
           HTTP_PROXY: http://127.0.0.1:9
