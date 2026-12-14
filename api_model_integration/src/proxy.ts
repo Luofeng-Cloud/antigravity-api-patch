@@ -635,10 +635,11 @@ function decodeExperimentsBody(rawBody: Buffer, encodingHeader: string | string[
     // Lazily load zlib so existing vm-based proxy tests without zlib stubs stay unaffected.
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     const zlib = require('zlib') as typeof import('zlib');
-    if (normalized === 'gzip' || normalized === 'x-gzip') return zlib.gunzipSync(rawBody);
-    if (normalized === 'deflate') return zlib.inflateSync(rawBody);
+    const opts = { maxOutputLength: MAX_BUFFERED_RESPONSE_BYTES };
+    if (normalized === 'gzip' || normalized === 'x-gzip') return zlib.gunzipSync(rawBody, opts);
+    if (normalized === 'deflate') return zlib.inflateSync(rawBody, opts);
     if (normalized === 'br' && typeof zlib.brotliDecompressSync === 'function') {
-      return zlib.brotliDecompressSync(rawBody);
+      return zlib.brotliDecompressSync(rawBody, opts);
     }
   } catch {
     return undefined;
@@ -963,10 +964,10 @@ export function rewriteAnthropicThinkingSignatures(
       const entry = contents[i];
       if (!entry || typeof entry !== 'object' || entry.role !== 'user') continue;
       const parts = Array.isArray(entry.parts) ? entry.parts : [];
-      const isPureFunctionResponse =
+      const hasFunctionResponse =
         parts.length > 0 &&
-        parts.every((p) => p && typeof p === 'object' && Boolean((p as Record<string, unknown>).functionResponse));
-      if (!isPureFunctionResponse) {
+        parts.some((p) => p && typeof p === 'object' && Boolean((p as Record<string, unknown>).functionResponse));
+      if (!hasFunctionResponse) {
         lastRealUserIdx = i;
         break;
       }
@@ -1045,11 +1046,11 @@ export function rewriteAnthropicThinkingSignatures(
       const entry = messages[i];
       if (!entry || typeof entry !== 'object' || entry.role !== 'user') continue;
       const content = entry.content;
-      const isPureToolResult =
+      const hasToolResult =
         Array.isArray(content) &&
         content.length > 0 &&
-        content.every((b) => b && typeof b === 'object' && (b as Record<string, unknown>).type === 'tool_result');
-      if (!isPureToolResult) {
+        content.some((b) => b && typeof b === 'object' && (b as Record<string, unknown>).type === 'tool_result');
+      if (!hasToolResult) {
         lastRealUserIdx = i;
         break;
       }

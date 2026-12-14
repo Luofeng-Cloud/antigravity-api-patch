@@ -277,6 +277,21 @@
     window.__ag_settings_click_fn = null;
     window.__ag_settings_preset_click_fn = null;
     window.__ag_tt_click_fn = null;
+    window.__ag_check_route_fn = null;
+    window.__ag_sync_preset_fn = null;
+    window.__ag_mount_settings_fn = null;
+    window.__ag_ensure_metrics_pill_fn = null;
+    window.__ag_render_metrics = null;
+    if (window.__ag_metrics_raf) {
+      try {
+        cancelAnimationFrame(window.__ag_metrics_raf);
+      } catch (e) {}
+      window.__ag_metrics_raf = 0;
+    }
+    if (window.__ag_tt_hide_timer) {
+      clearTimeout(window.__ag_tt_hide_timer);
+      window.__ag_tt_hide_timer = null;
+    }
     window.__ag_body_ready = false;
     applyThemeVars({});
     document.documentElement.style.removeProperty('--ag-ios27-glass-alpha');
@@ -3679,6 +3694,8 @@
       'edited files and artifacts': '已编辑文件与交付工件'
     };
     const RE_EPHEMERAL_COUNT_CLAUSE = /^(explored|edited|ran)\s+(\d+)\s+(files?|artifacts?|commands?)$/i;
+    const RE_EPHEMERAL_COMPOUND_COUNT =
+      /^(explored|edited)\s+(?:(\d+)\s+)?(files?|artifacts?)\s+and\s+(?:(\d+)\s+)?(files?|artifacts?)$/i;
     function translateEphemeralClause(clause) {
       const low = clause.trim().toLowerCase();
       if (EPHEMERAL_CLAUSE_MAP[low]) return EPHEMERAL_CLAUSE_MAP[low];
@@ -3694,6 +3711,16 @@
           commands: '条命令'
         };
         return vMap[mCount[1]] + ' ' + mCount[2] + ' ' + nMap[mCount[3]];
+      }
+      const mCompound = low.match(RE_EPHEMERAL_COMPOUND_COUNT);
+      if (mCompound) {
+        const vMap = { explored: '已探索', edited: '已编辑' };
+        const formatPart = (count, noun) => {
+          const isArtifact = noun.startsWith('artifact');
+          if (count) return count + ' ' + (isArtifact ? '个交付工件' : '个文件');
+          return isArtifact ? '交付工件' : '文件';
+        };
+        return vMap[mCompound[1]] + ' ' + formatPart(mCompound[2], mCompound[3]) + '与 ' + formatPart(mCompound[4], mCompound[5]);
       }
       return clause.trim();
     }
@@ -3845,7 +3872,7 @@
       const c0 = trimmed.charCodeAt(0);
       if (c0 >= 48 && c0 <= 57) {
         // 以数字 '0'-'9' 开头
-        if (RE_PCT_LEFT.test(trimmed)) return raw.replace(RE_PCT_LEFT, '$1% 剩余');
+        if (RE_PCT_LEFT.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_PCT_LEFT, '$1% 剩余'));
         const mWinComb = trimmed.match(RE_WINDOW_LIMIT_COMBINED);
         if (mWinComb) {
           const u = UNIT_MAP_SHORT[mWinComb[2].toLowerCase()] || mWinComb[2];
@@ -3861,24 +3888,24 @@
           const unit = REL_UNIT_MAP[mRel[2].toLowerCase()] || mRel[2];
           return raw.replace(trimmed, () => mRel[1] + ' ' + unit + '前');
         }
-        if (RE_UPDATES_COUNT.test(trimmed)) return raw.replace(RE_UPDATES_COUNT, '$1 条进展');
-        if (RE_FILES_CHANGED.test(trimmed)) return raw.replace(RE_FILES_CHANGED, '$1 个文件变更');
-        if (RE_TOOLS.test(trimmed)) return raw.replace(RE_TOOLS, '$1 个工具');
-        if (RE_DEMOTED.test(trimmed)) return raw.replace(RE_DEMOTED, '$1 项已降级');
-        if (RE_EXCLUDED.test(trimmed)) return raw.replace(RE_EXCLUDED, '$1 项已排除');
-        if (RE_TOOLS_EXCLUDED.test(trimmed)) return raw.replace(RE_TOOLS_EXCLUDED, '$1 个工具已排除');
-        if (RE_ACTIVE_CONVS.test(trimmed)) return raw.replace(RE_ACTIVE_CONVS, '$1 个进行中的会话');
-        if (RE_PROJECTS_COUNT.test(trimmed)) return raw.replace(RE_PROJECTS_COUNT, '$1 个项目');
-        if (RE_CALLS_MB.test(trimmed)) return raw.replace(RE_CALLS_MB, '$1 次通话 · $2');
+        if (RE_UPDATES_COUNT.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_UPDATES_COUNT, '$1 条进展'));
+        if (RE_FILES_CHANGED.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_FILES_CHANGED, '$1 个文件变更'));
+        if (RE_TOOLS.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_TOOLS, '$1 个工具'));
+        if (RE_DEMOTED.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_DEMOTED, '$1 项已降级'));
+        if (RE_EXCLUDED.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_EXCLUDED, '$1 项已排除'));
+        if (RE_TOOLS_EXCLUDED.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_TOOLS_EXCLUDED, '$1 个工具已排除'));
+        if (RE_ACTIVE_CONVS.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_ACTIVE_CONVS, '$1 个进行中的会话'));
+        if (RE_PROJECTS_COUNT.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_PROJECTS_COUNT, '$1 个项目'));
+        if (RE_CALLS_MB.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_CALLS_MB, '$1 次通话 · $2'));
         return null;
       }
 
       const firstUpper = trimmed[0].toUpperCase();
       if (firstUpper === 'S') {
-        if (RE_SEE_ALL.test(trimmed)) return raw.replace(RE_SEE_ALL, '查看全部 ($1)');
-        if (RE_SHOW_BREAKDOWNS.test(trimmed)) return raw.replace(RE_SHOW_BREAKDOWNS, '展开明细 ($1 项)');
-        if (RE_SHOW_MORE_SUBAGENTS.test(trimmed)) return raw.replace(RE_SHOW_MORE_SUBAGENTS, '显示另外 $1 个子代理');
-        if (RE_SEARCH_GOOGLE.test(trimmed)) return raw.replace(RE_SEARCH_GOOGLE, (_, q) => '使用 Google 搜索“' + q + '”');
+        if (RE_SEE_ALL.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_SEE_ALL, '查看全部 ($1)'));
+        if (RE_SHOW_BREAKDOWNS.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_SHOW_BREAKDOWNS, '展开明细 ($1 项)'));
+        if (RE_SHOW_MORE_SUBAGENTS.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_SHOW_MORE_SUBAGENTS, '显示另外 $1 个子代理'));
+        if (RE_SEARCH_GOOGLE.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_SEARCH_GOOGLE, (_, q) => '使用 Google 搜索“' + q + '”'));
         if (!isInHeaderOrBreadcrumb(contextEl)) {
           const mSearch = trimmed.match(RE_EPHEMERAL_ACTIVE);
           if (mSearch) {
@@ -3889,7 +3916,7 @@
         }
       } else if (firstUpper === 'P') {
         if (RE_PERM_DELETE.test(trimmed)) {
-          return raw.replace(RE_PERM_DELETE, (_, target, cnt) => '永久删除 ' + target + ' 及 ' + cnt + ' 个进行中的会话。');
+          return raw.replace(trimmed, () => trimmed.replace(RE_PERM_DELETE, (_, target, cnt) => '永久删除 ' + target + ' 及 ' + cnt + ' 个进行中的会话。'));
         }
       } else if (firstUpper === 'W' || firstUpper === 'M') {
         const mNamed = trimmed.match(RE_NAMED_LIMIT_RESETS);
@@ -3899,16 +3926,18 @@
         }
         if (firstUpper === 'W') {
           if (RE_WORKED_FOR_UPDATES.test(trimmed)) {
-            return raw.replace(RE_WORKED_FOR_UPDATES, (_, dur, cnt) => '已工作 ' + dur.trim() + ' · ' + cnt + ' 条进展');
+            return raw.replace(trimmed, () => trimmed.replace(RE_WORKED_FOR_UPDATES, (_, dur, cnt) => '已工作 ' + dur.trim() + ' · ' + cnt + ' 条进展'));
           }
-          if (RE_WORKED_FOR.test(trimmed)) return raw.replace(RE_WORKED_FOR, '已工作 $1');
+          if (RE_WORKED_FOR.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_WORKED_FOR, '已工作 $1'));
         }
       } else if (firstUpper === 'T') {
-        if (RE_THOUGHT_FOR.test(trimmed)) return raw.replace(RE_THOUGHT_FOR, '已思考 $1');
+        if (RE_THOUGHT_FOR.test(trimmed)) return raw.replace(trimmed, () => trimmed.replace(RE_THOUGHT_FOR, '已思考 $1'));
         if (RE_DELETE_RECORDINGS_CONFIRM.test(trimmed)) {
-          return raw.replace(
-            RE_DELETE_RECORDINGS_CONFIRM,
-            '这将从您的设备中删除 $1 条通话录音（$2），此操作无法撤销。'
+          return raw.replace(trimmed, () =>
+            trimmed.replace(
+              RE_DELETE_RECORDINGS_CONFIRM,
+              '这将从您的设备中删除 $1 条通话录音（$2），此操作无法撤销。'
+            )
           );
         }
       } else if (firstUpper === 'E' || firstUpper === 'R' || firstUpper === 'L') {
@@ -3936,10 +3965,10 @@
         }
         if (firstUpper === 'R') {
           if (RE_RUNNING_FOR.test(trimmed)) {
-            return raw.replace(RE_RUNNING_FOR, '已运行 $1');
+            return raw.replace(trimmed, () => trimmed.replace(RE_RUNNING_FOR, '已运行 $1'));
           }
           if (!inHdr && RE_RUNNING_CMD.test(trimmed)) {
-            return raw.replace(RE_RUNNING_CMD, (_, cmd) => '正在运行 ' + cmd);
+            return raw.replace(trimmed, () => trimmed.replace(RE_RUNNING_CMD, (_, cmd) => '正在运行 ' + cmd));
           }
         }
       } else if (firstUpper === 'D') {
@@ -3949,7 +3978,7 @@
           return raw.replace(trimmed, () => pZh + '限额，' + formatCompactDurationZh(mNamedD[2]) + '后重置');
         }
         if (RE_DELETED_RECORDINGS.test(trimmed)) {
-          return raw.replace(RE_DELETED_RECORDINGS, '已删除 $1 条录音 ($2)');
+          return raw.replace(trimmed, () => trimmed.replace(RE_DELETED_RECORDINGS, '已删除 $1 条录音 ($2)'));
         }
       } else if (firstUpper === 'U') {
         const mUpd = trimmed.match(RE_UPDATED_AT);
@@ -3958,7 +3987,7 @@
         }
       } else if (firstUpper === 'Z') {
         if (RE_ZIPPING_FOLDER.test(trimmed)) {
-          return raw.replace(RE_ZIPPING_FOLDER, (_, folder) => '正在打包 ' + folder + '…');
+          return raw.replace(trimmed, () => trimmed.replace(RE_ZIPPING_FOLDER, (_, folder) => '正在打包 ' + folder + '…'));
         }
       } else if (firstUpper === 'C') {
         const mAssigned = trimmed.match(RE_SHORTCUT_CONFLICT_ASSIGNED);
@@ -4013,13 +4042,13 @@
             .replace(/(\d+)\s*seconds?/gi, '$1 秒')
             .replace(/,\s*/g, ' ')
             .trim();
-          return '您已消耗' + degree + type + '额度，将在 ' + timeStr + ' 后完全重置。';
+          return raw.replace(trimmed, () => '您已消耗' + degree + type + '额度，将在 ' + timeStr + ' 后完全重置。');
         }
         const mNotUsed = trimmed.match(RE_NOT_USED_LIMIT);
         if (mNotUsed) {
           const typeMap = { weekly: '每周', '5-hour': '5 小时', 'five-hour': '5 小时', daily: '每日' };
           const type = typeMap[mNotUsed[1].toLowerCase()] || mNotUsed[1];
-          return '您尚未消耗任何' + type + '额度。';
+          return raw.replace(trimmed, () => '您尚未消耗任何' + type + '额度。');
         }
       }
 

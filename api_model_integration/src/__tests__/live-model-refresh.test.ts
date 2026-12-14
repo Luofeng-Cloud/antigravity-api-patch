@@ -512,4 +512,37 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
       await proxyExports.stopProxy();
     }
   });
+
+  it('strips explicit /responses or /chat/completions suffix when probing /models', async () => {
+    const requestedPaths: string[] = [];
+    const server = http.createServer((req, res) => {
+      requestedPaths.push(req.url || '');
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const result = await discoverProviderModels({
+        providerId: 'openai-api',
+        scopeKey: 'openai-api',
+        baseUrl: `http://127.0.0.1:${port}/v1/responses`,
+        apiKey: 'test-key-1234',
+        forceRefresh: true,
+      });
+      expect(result.success).toBe(true);
+      expect(result.models.map((m) => m.id)).toContain('gpt-5.4');
+      expect(requestedPaths).toEqual(['/v1/models']);
+    } finally {
+      await new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      });
+    }
+  });
 });

@@ -301,6 +301,84 @@ describe('mapResponsesChunkToGemini', () => {
       { name: 'list_dir', id: 'call_2' },
     ]);
   });
+
+  it('supports refusal parts/deltas, content_filter SAFETY mapping, non-incremental reasoning, and late completed tool args', () => {
+    const nonStream = mapResponsesToGemini(
+      {
+        id: 'resp_refusal',
+        status: 'incomplete',
+        incomplete_details: { reason: 'content_filter' },
+        output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'Policy blocked' }] }],
+        usage: { input_tokens: 5, output_tokens: 2 },
+      },
+      'state-refusal',
+    ) as {
+      candidates: Array<{ content: { parts: Array<{ text?: string }> }; finishReason: string }>;
+    };
+    expect(nonStream.candidates[0].content.parts).toEqual([{ text: 'Policy blocked' }]);
+    expect(nonStream.candidates[0].finishReason).toBe('SAFETY');
+
+    const streamTexts: string[] = [];
+    const streamThoughts: string[] = [];
+    const streamCalls: Array<{ name?: string; args?: unknown; id?: string }> = [];
+    let streamFinish: string | undefined;
+    const observe = (event: unknown, key: string) => {
+      const mapped = mapResponsesChunkToGemini(event, 'state-edge', key) as {
+        content?: { parts?: Array<{ text?: string; thought?: boolean; functionCall?: { name?: string; args?: unknown; id?: string } }> };
+        finishReason?: string;
+      } | null;
+      if (!mapped) return;
+      for (const part of mapped.content?.parts || []) {
+        if (part.functionCall?.name) streamCalls.push(part.functionCall);
+        else if (part.thought) streamThoughts.push(part.text || '');
+        else if (part.text) streamTexts.push(part.text);
+      }
+      if (mapped.finishReason) streamFinish = mapped.finishReason;
+    };
+
+    observe({ type: 'response.refusal.delta', delta: 'Refused: ' }, 'stream-refusal');
+    observe(
+      {
+        type: 'response.incomplete',
+        response: {
+          id: 'resp_sref',
+          status: 'incomplete',
+          incomplete_details: { reason: 'content_filter' },
+          output: [{ type: 'reasoning', summary: [{ text: 'checked policy' }] }],
+          usage: { input_tokens: 4, output_tokens: 1 },
+        },
+      },
+      'stream-refusal',
+    );
+    expect(streamTexts.join('')).toBe('Refused: ');
+    expect(streamThoughts.join('')).toBe('checked policy');
+    expect(streamFinish).toBe('SAFETY');
+
+    // output_item.added without arguments followed directly by response.completed with full arguments
+    observe(
+      {
+        type: 'response.output_item.added',
+        output_index: 1,
+        item: { type: 'function_call', call_id: 'call_late_completed', name: 'read_file' },
+      },
+      'stream-late-completed',
+    );
+    observe(
+      {
+        type: 'response.completed',
+        response: {
+          id: 'resp_late_completed',
+          status: 'completed',
+          output: [
+            { type: 'function_call', call_id: 'call_late_completed', name: 'read_file', arguments: '{"path":"z.txt"}' },
+          ],
+          usage: { input_tokens: 10, output_tokens: 5 },
+        },
+      },
+      'stream-late-completed',
+    );
+    expect(streamCalls).toEqual([{ name: 'read_file', args: { AbsolutePath: 'z.txt' }, id: 'call_late_completed' }]);
+  });
 });
 
 describe('Responses request options, config defaults, and writer validation', () => {

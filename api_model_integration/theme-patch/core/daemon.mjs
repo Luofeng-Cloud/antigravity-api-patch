@@ -1733,16 +1733,25 @@ function attachTarget(target, endpoint) {
 
   return new Promise((resolveAttach) => {
     let settled = false;
+    let ws = null;
     const finishAttach = (ok) => {
       if (!settled) {
         settled = true;
         resolveAttach(ok);
       }
     };
-    const attachTimeout = setTimeout(() => finishAttach(false), 2500);
+    const attachTimeout = setTimeout(() => {
+      if (!settled) {
+        attachedTargets.delete(target.id);
+        try {
+          if (ws) ws.close();
+        } catch {}
+      }
+      finishAttach(false);
+    }, 2500);
 
     try {
-      const ws = new WebSocket(wsUrl);
+      ws = new WebSocket(wsUrl);
       let msgId = 1;
       let activeCascadeId = '';
       let lastPushedHash = '';
@@ -1885,16 +1894,26 @@ function attachTarget(target, endpoint) {
       let navDebounceTimer = null;
 
       ws.addEventListener('open', async () => {
-        console.log(`[Daemon] Attached target: ${target.id} (${target.title || 'Untitled'}) [${endpoint.channel}]`);
-        await send('Page.enable');
-        await send('Runtime.enable');
-        await send('Runtime.addBinding', { name: '__agRequestMetrics' });
-        await updateNewDocScript();
-        const ok = await inject();
-        await syncMetricsForSession(true);
-        initialAttachDone = true;
-        clearTimeout(attachTimeout);
-        finishAttach(ok);
+        try {
+          console.log(`[Daemon] Attached target: ${target.id} (${target.title || 'Untitled'}) [${endpoint.channel}]`);
+          await send('Page.enable');
+          await send('Runtime.enable');
+          await send('Runtime.addBinding', { name: '__agRequestMetrics' });
+          await updateNewDocScript();
+          const ok = await inject();
+          await syncMetricsForSession(true);
+          initialAttachDone = true;
+          clearTimeout(attachTimeout);
+          finishAttach(ok);
+        } catch (err) {
+          clearTimeout(attachTimeout);
+          attachedTargets.delete(target.id);
+          try {
+            ws.close();
+          } catch {}
+          console.error(`[Daemon] Attach setup error on ${target.id}:`, err?.message || err);
+          finishAttach(false);
+        }
       });
 
       ws.addEventListener('message', (event) => {
@@ -2078,6 +2097,7 @@ function attachTarget(target, endpoint) {
         checkAndInject,
         syncMetricsForSession,
         endpoint,
+        missedTicks: 0,
         setActiveCascade: (cid) => {
           activeCascadeId = cid;
           lastPushedHash = '';
@@ -2253,9 +2273,14 @@ async function sync() {
       await Promise.allSettled(attachPromises);
     }
 
-    // 清理已关闭的目标连接
+    // 清理已关闭的目标连接（单次 /json/list 450ms 超时容忍 1 轮抖动，连续 2 轮缺失或非 OPEN 态再断开）
     for (const [id, entry] of attachedTargets.entries()) {
-      if (!activeTargetIds.has(id)) {
+      if (activeTargetIds.has(id)) {
+        entry.missedTicks = 0;
+        continue;
+      }
+      entry.missedTicks = (entry.missedTicks || 0) + 1;
+      if (entry.missedTicks >= 2 || entry.ws.readyState !== WebSocket.OPEN) {
         try {
           entry.ws.close();
         } catch {}
@@ -2280,5 +2305,7 @@ if (RUN_ONCE) {
   }
   process.exit(0);
 } else {
-  setInterval(sync, 2500);
+  setInterval(() => {
+    sync().catch((err) => console.error('[Daemon] Sync error:', err?.message || err));
+  }, 2500);
 }

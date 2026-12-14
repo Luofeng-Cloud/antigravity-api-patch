@@ -25,8 +25,10 @@ function getResponsesStreamState(key) {
         }
         state = {
             emittedText: false,
+            emittedReasoning: false,
             seenToolIndexes: new Set(),
             seenToolCallIds: new Set(),
+            callIdToIndex: new Map(),
             streamedArgIndexes: new Set(),
         };
         responsesStreamStates.set(key, state);
@@ -36,8 +38,37 @@ function getResponsesStreamState(key) {
 function recordSeenToolCall(state, outputIndex, item) {
     state.seenToolIndexes.add(outputIndex);
     const callId = item?.call_id || item?.id || '';
-    if (callId)
+    if (callId) {
         state.seenToolCallIds.add(callId);
+        if (!state.callIdToIndex.has(callId))
+            state.callIdToIndex.set(callId, outputIndex);
+    }
+}
+function extractResponsesMessageText(content) {
+    const parts = [];
+    for (const part of content || []) {
+        if (part?.type === 'output_text' && typeof part.text === 'string' && part.text) {
+            parts.push(part.text);
+        }
+        else if (part?.type === 'refusal') {
+            const refusalText = typeof part.refusal === 'string' ? part.refusal : typeof part.text === 'string' ? part.text : '';
+            if (refusalText)
+                parts.push(refusalText);
+        }
+    }
+    return parts.join('');
+}
+function extractResponsesReasoningText(item) {
+    const parts = [];
+    for (const part of item.summary || []) {
+        if (typeof part?.text === 'string' && part.text)
+            parts.push(part.text);
+    }
+    for (const part of item.content || []) {
+        if (typeof part?.text === 'string' && part.text)
+            parts.push(part.text);
+    }
+    return parts.join('');
 }
 function textOf(content) {
     if (typeof content === 'string')
@@ -142,23 +173,15 @@ function responsesOutputToChat(response) {
         if (!item || typeof item !== 'object')
             continue;
         if (item.type === 'message') {
-            for (const part of item.content || []) {
-                if (part?.type === 'output_text' && typeof part.text === 'string')
-                    textParts.push(part.text);
-                if (part?.type === 'refusal' && typeof part.text === 'string')
-                    textParts.push(part.text);
-            }
+            const msgText = extractResponsesMessageText(item.content);
+            if (msgText)
+                textParts.push(msgText);
             continue;
         }
         if (item.type === 'reasoning') {
-            for (const part of item.summary || []) {
-                if (typeof part?.text === 'string')
-                    reasoningParts.push(part.text);
-            }
-            for (const part of item.content || []) {
-                if (typeof part?.text === 'string')
-                    reasoningParts.push(part.text);
-            }
+            const reasonText = extractResponsesReasoningText(item);
+            if (reasonText)
+                reasoningParts.push(reasonText);
             continue;
         }
         if (item.type === 'function_call') {
@@ -183,7 +206,9 @@ function responsesOutputToChat(response) {
         ? 'tool_calls'
         : response.incomplete_details?.reason === 'max_output_tokens'
             ? 'length'
-            : 'stop';
+            : response.incomplete_details?.reason === 'content_filter'
+                ? 'content_filter'
+                : 'stop';
     return {
         id: response.id || 'responses',
         object: 'chat.completion',
@@ -212,7 +237,7 @@ function responsesEventToChatChunk(event, streamKey) {
     const type = event.type;
     const stateKey = streamKey || event.response?.id || 'default_responses_stream';
     const state = getResponsesStreamState(stateKey);
-    if (type === 'response.output_text.delta' && typeof event.delta === 'string') {
+    if ((type === 'response.output_text.delta' || type === 'response.refusal.delta') && typeof event.delta === 'string') {
         if (event.delta)
             state.emittedText = true;
         return {
@@ -223,6 +248,8 @@ function responsesEventToChatChunk(event, streamKey) {
     }
     if ((type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') &&
         typeof event.delta === 'string') {
+        if (event.delta)
+            state.emittedReasoning = true;
         return {
             id: event.response?.id || 'responses',
             object: 'chat.completion.chunk',
@@ -233,6 +260,9 @@ function responsesEventToChatChunk(event, streamKey) {
         const item = event.item;
         const outputIndex = typeof event.output_index === 'number' ? event.output_index : 0;
         recordSeenToolCall(state, outputIndex, item);
+        const initialArgs = typeof item.arguments === 'string' && item.arguments.length > 0 ? item.arguments : '';
+        if (initialArgs)
+            state.streamedArgIndexes.add(outputIndex);
         return {
             id: event.response?.id || 'responses',
             object: 'chat.completion.chunk',
@@ -245,7 +275,7 @@ function responsesEventToChatChunk(event, streamKey) {
                                 index: outputIndex,
                                 id: item.call_id || item.id || '',
                                 type: 'function',
-                                function: { name: item.name || '', arguments: '' },
+                                function: { name: item.name || '', arguments: initialArgs },
                             },
                         ],
                     },
@@ -307,11 +337,12 @@ function responsesEventToChatChunk(event, streamKey) {
         if (item.type === 'function_call') {
             const hasLateArgs = typeof item.arguments === 'string' && item.arguments.length > 0;
             const callId = item.call_id || item.id || '';
-            const alreadySeen = state.seenToolIndexes.has(outputIndex) || (Boolean(callId) && state.seenToolCallIds.has(callId));
+            const resolvedIndex = (callId ? state.callIdToIndex.get(callId) : undefined) ?? outputIndex;
+            const alreadySeen = state.seenToolIndexes.has(resolvedIndex) || (Boolean(callId) && state.seenToolCallIds.has(callId));
             if (!alreadySeen) {
-                recordSeenToolCall(state, outputIndex, item);
+                recordSeenToolCall(state, resolvedIndex, item);
                 if (hasLateArgs)
-                    state.streamedArgIndexes.add(outputIndex);
+                    state.streamedArgIndexes.add(resolvedIndex);
                 return {
                     id: event.response?.id || 'responses',
                     object: 'chat.completion.chunk',
@@ -321,7 +352,7 @@ function responsesEventToChatChunk(event, streamKey) {
                             delta: {
                                 tool_calls: [
                                     {
-                                        index: outputIndex,
+                                        index: resolvedIndex,
                                         id: callId,
                                         type: 'function',
                                         function: { name: item.name || '', arguments: item.arguments || '' },
@@ -333,10 +364,13 @@ function responsesEventToChatChunk(event, streamKey) {
                     ],
                 };
             }
-            if (callId)
+            if (callId) {
                 state.seenToolCallIds.add(callId);
-            if (hasLateArgs && !state.streamedArgIndexes.has(outputIndex)) {
-                state.streamedArgIndexes.add(outputIndex);
+                if (!state.callIdToIndex.has(callId))
+                    state.callIdToIndex.set(callId, resolvedIndex);
+            }
+            if (hasLateArgs && !state.streamedArgIndexes.has(resolvedIndex)) {
+                state.streamedArgIndexes.add(resolvedIndex);
                 return {
                     id: event.response?.id || 'responses',
                     object: 'chat.completion.chunk',
@@ -346,7 +380,7 @@ function responsesEventToChatChunk(event, streamKey) {
                             delta: {
                                 tool_calls: [
                                     {
-                                        index: outputIndex,
+                                        index: resolvedIndex,
                                         function: { arguments: item.arguments },
                                     },
                                 ],
@@ -358,11 +392,19 @@ function responsesEventToChatChunk(event, streamKey) {
             }
             return null;
         }
+        if (item.type === 'reasoning' && !state.emittedReasoning) {
+            const reasonText = extractResponsesReasoningText(item);
+            if (reasonText) {
+                state.emittedReasoning = true;
+                return {
+                    id: event.response?.id || 'responses',
+                    object: 'chat.completion.chunk',
+                    choices: [{ index: 0, delta: { reasoning_content: reasonText }, finish_reason: null }],
+                };
+            }
+        }
         if (item.type === 'message' && !state.emittedText) {
-            const text = (item.content || [])
-                .filter((part) => part?.type === 'output_text' && typeof part.text === 'string')
-                .map((part) => part.text)
-                .join('');
+            const text = extractResponsesMessageText(item.content);
             if (text) {
                 state.emittedText = true;
                 return {
@@ -386,6 +428,7 @@ function responsesEventToChatChunk(event, streamKey) {
             throw new Error(`Responses upstream terminated before generating output (reason: ${reason}).`);
         }
         const fallbackTextParts = [];
+        const fallbackReasoningParts = [];
         const fallbackToolCalls = [];
         let nextFallbackIndex = Math.max(0, ...state.seenToolIndexes) + (state.seenToolIndexes.size ? 1 : 0);
         for (let i = 0; i < output.length; i++) {
@@ -393,10 +436,14 @@ function responsesEventToChatChunk(event, streamKey) {
             if (!item || typeof item !== 'object')
                 continue;
             if (item.type === 'message' && !state.emittedText) {
-                for (const part of item.content || []) {
-                    if (part?.type === 'output_text' && typeof part.text === 'string')
-                        fallbackTextParts.push(part.text);
-                }
+                const msgText = extractResponsesMessageText(item.content);
+                if (msgText)
+                    fallbackTextParts.push(msgText);
+            }
+            else if (item.type === 'reasoning' && !state.emittedReasoning) {
+                const reasonText = extractResponsesReasoningText(item);
+                if (reasonText)
+                    fallbackReasoningParts.push(reasonText);
             }
             else if (item.type === 'function_call') {
                 const callId = item.call_id || item.id || '';
@@ -404,8 +451,20 @@ function responsesEventToChatChunk(event, streamKey) {
                 // is absent), so omitting reasoning items from final `response.output` neither duplicates
                 // an already-streamed tool call nor drops an unstreamed fallback tool call whose array
                 // index happens to collide with an earlier streamed output_index.
-                if (callId ? state.seenToolCallIds.has(callId) : state.seenToolIndexes.has(i))
+                if (callId ? state.seenToolCallIds.has(callId) : state.seenToolIndexes.has(i)) {
+                    const existingIdx = callId ? state.callIdToIndex.get(callId) : i;
+                    if (existingIdx !== undefined &&
+                        !state.streamedArgIndexes.has(existingIdx) &&
+                        typeof item.arguments === 'string' &&
+                        item.arguments.length > 0) {
+                        state.streamedArgIndexes.add(existingIdx);
+                        fallbackToolCalls.push({
+                            index: existingIdx,
+                            function: { arguments: item.arguments },
+                        });
+                    }
                     continue;
+                }
                 const assignedIndex = state.seenToolIndexes.has(i) ? nextFallbackIndex++ : i;
                 recordSeenToolCall(state, assignedIndex, item);
                 fallbackToolCalls.push({
@@ -417,6 +476,8 @@ function responsesEventToChatChunk(event, streamKey) {
             }
         }
         const delta = {};
+        if (fallbackReasoningParts.length)
+            delta.reasoning_content = fallbackReasoningParts.join('');
         if (fallbackTextParts.length)
             delta.content = fallbackTextParts.join('');
         if (fallbackToolCalls.length)
@@ -426,7 +487,9 @@ function responsesEventToChatChunk(event, streamKey) {
             ? 'tool_calls'
             : response.incomplete_details?.reason === 'max_output_tokens'
                 ? 'length'
-                : 'stop';
+                : response.incomplete_details?.reason === 'content_filter'
+                    ? 'content_filter'
+                    : 'stop';
         return {
             id: response.id || 'responses',
             object: 'chat.completion.chunk',

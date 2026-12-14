@@ -356,6 +356,87 @@ describe('rewriteAnthropicThinkingSignatures', () => {
       (res.payload.request as { generationConfig: Record<string, unknown> }).generationConfig.thinkingConfig,
     ).toBeUndefined();
   });
+
+  it('treats tool-response turns containing extra text or images as active tool chains', () => {
+    const cloudCodePayload: Record<string, unknown> = {
+      model: 'claude-sonnet-5-5-medium',
+      request: {
+        generationConfig: { thinkingConfig: { includeThoughts: true } },
+        contents: [
+          { role: 'user', parts: [{ text: 'old turn' }] },
+          {
+            role: 'model',
+            parts: [{ text: 'old thought', thought: true, thoughtSignature: 'old-sig' }, { text: 'old reply' }],
+          },
+          { role: 'user', parts: [{ text: 'active turn' }] },
+          {
+            role: 'model',
+            parts: [
+              { text: 'active thought', thought: true, thoughtSignature: 'active-sig' },
+              { functionCall: { name: 'read_file', args: { Path: 'a.ts' } } },
+            ],
+          },
+          {
+            role: 'user',
+            parts: [
+              { functionResponse: { name: 'read_file', response: { content: 'ok' } } },
+              { text: '<system-reminder>keep working</system-reminder>' },
+            ],
+          },
+        ],
+      },
+    };
+
+    const coCloud = rewriteAnthropicThinkingSignatures(cloudCodePayload, { scope: 'completed_only' });
+    expect(coCloud.changed).toBe(true);
+    expect(coCloud.strippedCount).toBe(1);
+    expect(coCloud.disabledThinking).toBe(false);
+    const coCloudReq = coCloud.payload.request as { contents: { parts: Record<string, unknown>[] }[] };
+    expect(coCloudReq.contents[3].parts[0].thought).toBe(true);
+
+    const allCloud = rewriteAnthropicThinkingSignatures(cloudCodePayload, { scope: 'all' });
+    expect(allCloud.changed).toBe(true);
+    expect(allCloud.disabledThinking).toBe(true);
+    expect((allCloud.payload.request as { generationConfig: Record<string, unknown> }).generationConfig.thinkingConfig).toBeUndefined();
+
+    const nativePayload: Record<string, unknown> = {
+      model: 'claude-sonnet-5-5',
+      thinking: { type: 'enabled', budget_tokens: 4096 },
+      messages: [
+        { role: 'user', content: 'old turn' },
+        {
+          role: 'assistant',
+          content: [{ type: 'thinking', thinking: 'old thought', signature: 'old-sig' }, { type: 'text', text: 'old' }],
+        },
+        { role: 'user', content: 'active turn' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'active thought', signature: 'active-sig' },
+            { type: 'tool_use', id: 'toolu_1', name: 'read_file', input: { Path: 'a' } },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' },
+            { type: 'text', text: '<system-reminder>extra</system-reminder>' },
+          ],
+        },
+      ],
+    };
+
+    const coNative = rewriteAnthropicThinkingSignatures(nativePayload, { scope: 'completed_only' });
+    expect(coNative.changed).toBe(true);
+    expect(coNative.strippedCount).toBe(1);
+    expect(coNative.disabledThinking).toBe(false);
+    expect((coNative.payload.messages as { content: Record<string, unknown>[] }[])[3].content).toHaveLength(2);
+
+    const allNative = rewriteAnthropicThinkingSignatures(nativePayload, { scope: 'all' });
+    expect(allNative.changed).toBe(true);
+    expect(allNative.disabledThinking).toBe(true);
+    expect(allNative.payload.thinking).toBeUndefined();
+  });
 });
 
 // ─── End-to-End Proxy Forwarding Integration Tests ────────────────────────

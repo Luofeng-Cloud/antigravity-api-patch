@@ -41,6 +41,7 @@ jobs:
       - run: node --check scripts/language-server-binary-patch.mjs
       - run: node --check scripts/doctor.mjs
       - run: node --check scripts/update-preflight.mjs
+      - run: node --check scripts/audit-i18n.mjs
       - run: node --check theme-patch/install.mjs
       - run: node --check theme-patch/core/daemon.mjs
       - run: node --check theme-patch/core/runtime.js

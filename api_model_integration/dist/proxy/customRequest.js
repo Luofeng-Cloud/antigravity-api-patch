@@ -69,6 +69,26 @@ const modelUtils_1 = require("./modelUtils");
 const subagentRouting_1 = require("./subagentRouting");
 const subagentModels_1 = require("./subagentModels");
 const reasoningReplay_1 = require("./reasoningReplay");
+const hasResponsesSubstantiveItem = (item) => {
+    if (!item || typeof item !== 'object')
+        return false;
+    if (item.type === 'function_call')
+        return true;
+    if (Array.isArray(item.content)) {
+        for (const part of item.content) {
+            if (part && ((typeof part.text === 'string' && part.text.length > 0) || (typeof part.refusal === 'string' && part.refusal.length > 0))) {
+                return true;
+            }
+        }
+    }
+    if (Array.isArray(item.summary)) {
+        for (const part of item.summary) {
+            if (part && typeof part.text === 'string' && part.text.length > 0)
+                return true;
+        }
+    }
+    return false;
+};
 const circuits = new circuitBreaker_1.CircuitBreaker();
 const MAX_COMPAT_CACHE_ENTRIES = 512;
 const endpointCompatCache = new Map();
@@ -1028,7 +1048,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                         throw new UpstreamError('Upstream sent malformed SSE JSON.');
                                     }
                                 }
-                                if (chunk.error || chunk.type === 'error') {
+                                if (chunk.error || chunk.type === 'error' || (format === 'responses' && chunk.type === 'response.failed')) {
                                     loggedHttpError = true;
                                     const streamErrJson = JSON.stringify(chunk);
                                     electron_log_1.default.warn(`[Proxy] Upstream stream error for custom model ${model.name}: ${summarizeUpstreamErrorForLog(streamErrJson)}`);
@@ -1075,8 +1095,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                     chunkDelta?.partial_json ||
                                     (format === 'responses' &&
                                         ((typeof chunk.delta === 'string' && chunk.delta.length > 0) ||
-                                            chunk.type === 'response.output_item.added' ||
-                                            chunk.type === 'response.output_item.done')) ||
+                                            ((chunk.type === 'response.output_item.added' || chunk.type === 'response.output_item.done') &&
+                                                hasResponsesSubstantiveItem(chunk.item)))) ||
                                     chunk.candidates?.[0]?.content?.parts?.length)
                                     upstreamOutput = true;
                                 if (chunk.type === 'message_stop' ||
@@ -1115,7 +1135,11 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                     mapped = registry.translateStreamChunk(model.provider, chunk, stateKey, format, stateKey, toolSchemas, artifactContext, model.apiUrl);
                                 }
                                 catch (translateErr) {
-                                    throw new UpstreamError(translateErr?.message || 'Upstream reported a stream error.', 502, false, 0, false);
+                                    loggedHttpError = true;
+                                    const rawErrMsg = translateErr?.message || 'Upstream reported a stream error.';
+                                    electron_log_1.default.warn(`[Proxy] Upstream stream translation error for custom model ${model.name}: ${redactSensitiveText(rawErrMsg)}`);
+                                    const canRetryOrFallback = !emitted && !upstreamOutput;
+                                    throw new UpstreamError('Upstream reported a stream error.', 502, canRetryOrFallback, 0, canRetryOrFallback);
                                 }
                                 if (mapped) {
                                     if (format === 'openai' || format === 'responses')

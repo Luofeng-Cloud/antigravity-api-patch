@@ -51,6 +51,7 @@ const providerRegistry_1 = require("./providerRegistry");
 const geminiNativeAdapter_1 = require("./geminiNativeAdapter");
 const anthropicAdapter_1 = require("./anthropicAdapter");
 const reasoningPolicy_1 = require("./reasoningPolicy");
+const ENDPOINT_SUFFIX_RE = /\/(?:chat\/completions|completions|messages|responses)$/i;
 const DEFAULT_TIMEOUT_MS = 10000;
 const DEFAULT_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -611,7 +612,7 @@ async function discoverProviderModels(options) {
         };
     }
     if (apiMode === 'anthropic_messages') {
-        const baseClean = cleanBase.replace(/\/+$/, '');
+        const baseClean = cleanBase.replace(/\/+$/, '').replace(ENDPOINT_SUFFIX_RE, '');
         const sanitizedBase = sanitizeUrlForDisplay(baseClean);
         const candidates = baseClean.endsWith('/v1')
             ? [`${baseClean}/models`]
@@ -671,10 +672,13 @@ async function discoverProviderModels(options) {
         };
     }
     // OpenAI Chat Completions / Codex Responses / Ollama
-    const sanitizedCleanBase = sanitizeUrlForDisplay(cleanBase);
-    const baseCandidates = [cleanBase];
-    const alternateBase = cleanBase.endsWith('/v1') ? cleanBase.slice(0, -3).replace(/\/+$/, '') : `${cleanBase}/v1`;
-    if (alternateBase && alternateBase !== cleanBase) {
+    const modelsBase = cleanBase.replace(ENDPOINT_SUFFIX_RE, '');
+    const sanitizedCleanBase = sanitizeUrlForDisplay(modelsBase);
+    const baseCandidates = [modelsBase];
+    const alternateBase = modelsBase.endsWith('/v1')
+        ? modelsBase.slice(0, -3).replace(/\/+$/, '')
+        : `${modelsBase}/v1`;
+    if (alternateBase && alternateBase !== modelsBase) {
         baseCandidates.push(alternateBase);
     }
     const reqHeaders = {

@@ -77,10 +77,10 @@ providers:
 
 ## Compact Display Naming & Inline Rename
 
-Unless overridden via `display_name` (or the **改名** button in Settings), `formatCompactModelDisplayName` formats every model as `<shortModel> [<shortTag>]` (for example `mimo-v2.6-pro [MiMo]`, `gemini-4-argon [Vertex]`, `nemotron-3-ultra-550b-a55b [NIM]`).
+Unless overridden via `display_name` (or the **改名** button in Settings), `formatCompactModelDisplayName` formats every model as `<shortModel> (<shortTag>)` (for example `mimo-v2.6-pro (MiMo)`, `gemini-4-argon (Vertex)`, `nemotron-3-ultra-550b-a55b (NIM)`).
 
 - Redundant `models/` and vendor namespace prefixes are stripped automatically unless two models in the same provider share a short slug (`preserveNamespace: true`).
-- For multi-level thinking models (`thinking_levels` with 2+ items), `[shortTag]` always precedes ` (Low)/(Medium)/(High)/(XHigh)/(Max)` so Antigravity's native picker automatically folds them into a single `>` thinking submenu while preserving collision-free `MODEL_PLACEHOLDER_M*` slot assignments in `custom_model_identities.json`.
+- For multi-level thinking models (`thinking_levels` with 2+ items), `(shortTag)` always precedes ` (Low)/(Medium)/(High)/(XHigh)/(Max)` so Antigravity's native picker automatically folds them into a single `>` thinking submenu while preserving collision-free `MODEL_PLACEHOLDER_M*` slot assignments in `custom_model_identities.json`.
 
 ---
 
@@ -98,7 +98,7 @@ All five UI levels (`Low / Medium / High / XHigh / Max`) remain selectable at al
   - **MiniMax M3**: Uses adaptive thinking mode (`thinking: { type: 'adaptive' }`) across both OpenAI (`+ reasoning_split: true`) and Anthropic compatible transports.
 - **Unknown endpoints & relays (Passthrough + HTTP `400/422` Auto-Downgrade)**:
   - Passes your selected level through verbatim first so new model releases are never prematurely capped.
-  - On HTTP `400/422` reasoning parameter rejections, [`src/proxy/customRequest.ts`](../src/proxy/customRequest.ts) parses explicit allowed enums or steps cleanly down the 5-step ladder (`max → xhigh → high → medium → low → strip`), caches the learned capability in memory for that `(apiUrl, model)` pair, and prepends a single-line `[思考强度路由] ...` notice inside the collapsible `thought: true` block (omitted during compaction and generation tests).
+  - On HTTP `400/422` reasoning parameter rejections, [`src/proxy/customRequest.ts`](../src/proxy/customRequest.ts) parses explicit allowed enums or steps cleanly down the 5-step ladder (`max → xhigh → high → medium → low → strip`), caches the learned capability in memory and persists it to `runtime_effort_caps.json` (7-day TTL) for that `(apiUrl, model)` pair, and prepends a single-line `[思考强度路由] ...` notice inside the collapsible `thought: true` block (omitted during compaction and generation tests).
 
 ---
 

@@ -31,6 +31,8 @@ import {
   type ReasoningEffortLevel,
 } from './reasoningPolicy';
 
+const ENDPOINT_SUFFIX_RE = /\/(?:chat\/completions|completions|messages|responses)$/i;
+
 export interface DiscoveredModel {
   id: string;
   displayName?: string;
@@ -711,7 +713,7 @@ export async function discoverProviderModels(options: DiscoverModelsOptions): Pr
   }
 
   if (apiMode === 'anthropic_messages') {
-    const baseClean = cleanBase.replace(/\/+$/, '');
+    const baseClean = cleanBase.replace(/\/+$/, '').replace(ENDPOINT_SUFFIX_RE, '');
     const sanitizedBase = sanitizeUrlForDisplay(baseClean);
     const candidates = baseClean.endsWith('/v1')
       ? [`${baseClean}/models`]
@@ -772,10 +774,13 @@ export async function discoverProviderModels(options: DiscoverModelsOptions): Pr
   }
 
   // OpenAI Chat Completions / Codex Responses / Ollama
-  const sanitizedCleanBase = sanitizeUrlForDisplay(cleanBase);
-  const baseCandidates: string[] = [cleanBase];
-  const alternateBase = cleanBase.endsWith('/v1') ? cleanBase.slice(0, -3).replace(/\/+$/, '') : `${cleanBase}/v1`;
-  if (alternateBase && alternateBase !== cleanBase) {
+  const modelsBase = cleanBase.replace(ENDPOINT_SUFFIX_RE, '');
+  const sanitizedCleanBase = sanitizeUrlForDisplay(modelsBase);
+  const baseCandidates: string[] = [modelsBase];
+  const alternateBase = modelsBase.endsWith('/v1')
+    ? modelsBase.slice(0, -3).replace(/\/+$/, '')
+    : `${modelsBase}/v1`;
+  if (alternateBase && alternateBase !== modelsBase) {
     baseCandidates.push(alternateBase);
   }
 

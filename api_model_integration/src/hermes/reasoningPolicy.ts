@@ -832,12 +832,17 @@ export function extractStreamErrorInfo(
   chunk: Record<string, unknown> | undefined,
 ): { status: number; body: string } | undefined {
   if (!chunk || typeof chunk !== 'object') return undefined;
-  const hasError = Boolean(chunk.error) || chunk.type === 'error';
+  const respObj =
+    chunk.response && typeof chunk.response === 'object' && !Array.isArray(chunk.response)
+      ? (chunk.response as Record<string, unknown>)
+      : undefined;
+  const rawErr = chunk.error ?? respObj?.error;
+  const hasError = Boolean(rawErr) || chunk.type === 'error' || chunk.type === 'response.failed';
   if (!hasError) return undefined;
 
   const errObj =
-    chunk.error && typeof chunk.error === 'object' && !Array.isArray(chunk.error)
-      ? (chunk.error as Record<string, unknown>)
+    rawErr && typeof rawErr === 'object' && !Array.isArray(rawErr)
+      ? (rawErr as Record<string, unknown>)
       : undefined;
 
   const explicitStatus =
@@ -845,14 +850,21 @@ export function extractStreamErrorInfo(
     parseNumericStatusCode(errObj?.status) ??
     parseNumericStatusCode(errObj?.status_code) ??
     parseNumericStatusCode(errObj?.http_status) ??
+    parseNumericStatusCode(respObj?.status) ??
     parseNumericStatusCode(chunk.code) ??
     parseNumericStatusCode(chunk.status) ??
     parseNumericStatusCode(chunk.status_code);
 
-  const errType = String(errObj?.type ?? errObj?.status ?? errObj?.code ?? chunk.code ?? '').toLowerCase();
+  const errType = String(
+    errObj?.type ?? errObj?.status ?? errObj?.code ?? respObj?.status ?? chunk.code ?? '',
+  ).toLowerCase();
   const inferredStatus =
     explicitStatus ??
-    (/invalid_request|invalid_argument|bad_request|validation_error|unprocessable/.test(errType) ? 400 : 502);
+    (/invalid_request|invalid_argument|bad_request|validation_error|unprocessable|unsupported_(?:parameter|value)/.test(
+      errType,
+    )
+      ? 400
+      : 502);
 
   return { status: inferredStatus, body: JSON.stringify(chunk) };
 }

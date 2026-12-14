@@ -22,7 +22,8 @@ Maintained cleanly in [`src/hermes/providerRegistry.ts`](../src/hermes/providerR
 | `nvidia` | NVIDIA NIM | `https://integrate.api.nvidia.com/v1` | `chat_completions` | `NIM` | `NVIDIA_API_KEY` |
 | `ollama-cloud` | Ollama Cloud | `https://ollama.com/v1` | `chat_completions` | `Ollama` | `OLLAMA_API_KEY` |
 | `xiaomi` | Xiaomi MiMo | `https://api.xiaomimimo.com/v1` | `chat_completions` | `MiMo` | `XIAOMI_API_KEY` |
-| `gemini` | Google AI Studio / Vertex Express | `https://generativelanguage.googleapis.com/v1beta` | `gemini_native` | `Gemini` (`Vertex` for AI Platform URLs) | `GOOGLE_API_KEY`, `GEMINI_API_KEY` |
+| `gemini` | Google Gemini (AI Studio) | `https://generativelanguage.googleapis.com/v1beta` | `gemini_native` | `Gemini` (`Vertex` for AI Platform URLs) | `GOOGLE_API_KEY`, `GEMINI_API_KEY` |
+| `vertex-express` | Google Vertex AI Express | `https://aiplatform.googleapis.com/v1beta1/publishers/google` | `gemini_native` | `Vertex` | `VERTEX_EXPRESS_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY` |
 | `deepseek` | DeepSeek | `https://api.deepseek.com/v1` | `chat_completions` | `DS` | `DEEPSEEK_API_KEY` |
 | `anthropic` | Anthropic | `https://api.anthropic.com` | `anthropic_messages` | `Claude` | `ANTHROPIC_API_KEY`, `ANTHROPIC_TOKEN` |
 | `openai-api` | OpenAI API | `https://api.openai.com/v1` | `chat_completions` | `OpenAI` | `OPENAI_API_KEY` |

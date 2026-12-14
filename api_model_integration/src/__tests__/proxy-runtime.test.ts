@@ -2026,4 +2026,95 @@ describe('provider and configuration contracts', () => {
       ),
     ).toBe('https://chatgpt.com/backend-api/codex/responses');
   });
+
+  it('downgrades reasoning or falls back on Responses response.failed after empty output_item.added', async () => {
+    const seenEfforts: Array<unknown> = [];
+    const upstream = await serve(async (req, res) => {
+      const payload = await body(req);
+      const effort = (payload.reasoning as { effort?: string } | undefined)?.effort;
+      seenEfforts.push(effort);
+      res.setHeader('Content-Type', 'text/event-stream');
+      sse(res, { type: 'response.output_item.added', output_index: 0, item: { type: 'message', content: [] } });
+      if (effort === 'xhigh') {
+        sse(res, {
+          type: 'response.failed',
+          response: {
+            id: 'resp_fail',
+            status: 'failed',
+            error: { code: 'unsupported_value', message: "Unsupported reasoning.effort value 'xhigh'; allowed: 'low', 'medium', 'high'" },
+          },
+        });
+        res.end();
+        return;
+      }
+      sse(res, { type: 'response.output_text.delta', delta: 'downgraded ok' });
+      sse(res, { type: 'response.completed', response: { id: 'resp_ok2', status: 'completed', output: [] } });
+      res.end();
+    });
+    const respModel = model(upstream, {
+      provider: 'openai',
+      apiFormat: 'responses',
+      externalModelName: 'gpt-5.4-stream-fail',
+      reasoningEffort: 'xhigh',
+      maxRetries: 0,
+    });
+    const url = await serve((_req, res) => {
+      void runCustomModelRequest(
+        res,
+        respModel,
+        { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] } as GeminiBody,
+        true,
+        [respModel],
+        false,
+      );
+    });
+
+    const res = await fetch(url);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('downgraded ok');
+    expect(seenEfforts).toEqual(['xhigh', 'high']);
+
+    // Also verify 500 response.failed falls back to secondary model when no content was emitted
+    const fallbackUpstream = await serve((_req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      sse(res, { type: 'response.output_text.delta', delta: 'from fallback' });
+      sse(res, { type: 'response.completed', response: { id: 'resp_fb', status: 'completed', output: [] } });
+      res.end();
+    });
+    const primaryErrUpstream = await serve((_req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      sse(res, { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', summary: [] } });
+      sse(res, {
+        type: 'response.failed',
+        response: { id: 'resp_500', status: 'failed', error: { code: 500, message: 'sk-secret-key leaked' } },
+      });
+      res.end();
+    });
+    const secondary = model(fallbackUpstream, {
+      provider: 'openai',
+      apiFormat: 'responses',
+      externalModelName: 'secondary-ok',
+      maxRetries: 0,
+    });
+    const primary = model(primaryErrUpstream, {
+      provider: 'openai',
+      apiFormat: 'responses',
+      externalModelName: 'primary-fail',
+      fallbackModels: [secondary.name],
+      maxRetries: 0,
+    });
+    const fbUrl = await serve((_req, res) => {
+      void runCustomModelRequest(
+        res,
+        primary,
+        { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] } as GeminiBody,
+        true,
+        [primary, secondary],
+        false,
+      );
+    });
+    const fbRes = await fetch(fbUrl);
+    expect(fbRes.status).toBe(200);
+    expect(await fbRes.text()).toContain('from fallback');
+  });
 });

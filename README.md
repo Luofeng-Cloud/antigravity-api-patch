@@ -91,7 +91,7 @@
 | 能力维度 | 传统接入 / 手动魔改方案 | 本项目方案（Standalone Hermes-Compatible Patch） | 核心源码入口 |
 | :--- | :--- | :--- | :--- |
 | **运行依赖与配置解耦** | 需独立部署 Python / 外部代理服务，或把密钥与模型混存在单一 JSON 文件中 | **纯 TypeScript 零外部运行依赖**；拓扑声明存于 `~/.gemini/antigravity/hermes_models.yaml`，密钥隔离存于 `.env`，支持原子读写与占位符过滤 | [`src/hermes/configLoader.ts`](api_model_integration/src/hermes/configLoader.ts)<br>[`src/hermes/configWriter.ts`](api_model_integration/src/hermes/configWriter.ts) |
-| **免重启热刷新与多服务商发现** | 修改模型或思考等级需重启客户端；手写 JSON 易拼错、渠道多时下拉菜单杂乱 | 设置页原生内嵌**两栏交互式控制台**（30 个主流预设 + 自定义节点），支持 OpenAI / Anthropic / Gemini / Ollama 多协议发现与**改名/切档/增删后 10ms 级免重启实时生效**（LS Connect RPC + Redux 状态同步） | [`src/customPreload.ts`](api_model_integration/src/customPreload.ts)<br>[`src/customIpc.ts`](api_model_integration/src/customIpc.ts) |
+| **免重启热刷新与多服务商发现** | 修改模型或思考等级需重启客户端；手写 JSON 易拼错、渠道多时下拉菜单杂乱 | 设置页原生内嵌**两栏交互式控制台**（31 个主流预设 + 自定义节点），支持 OpenAI / Anthropic / Gemini / Ollama 多协议发现与**改名/切档/增删后 10ms 级免重启实时生效**（LS Connect RPC + Redux 状态同步） | [`src/customPreload.ts`](api_model_integration/src/customPreload.ts)<br>[`src/customIpc.ts`](api_model_integration/src/customIpc.ts) |
 | **5 档思考与全厂商 4 层自适应** | 不同厂商思考参数不兼容，选错档位直接 HTTP 400 或 SSE 流内 `Invalid request` 中断 | 保留原生 `>` **`Low / Medium / High / XHigh / Max` 五档**，支持在设置卡片一键勾选注入原生 **`Orchestrator / Executor`** 角色选择器，并在模型菜单内直接提供 **`Orchestrator` 下方独立可展开 `Executor` 二/三级选择行**（含 `use-aicode-mendel` 启动自动同步）；优先透传 `/models` 的 `supportedEfforts`，统一拦截 HTTP `400/422`、SSE 首包 `chunk.error` 与非流式 JSON `error` 并执行保守试探降级，7 天持久化学习至 `runtime_effort_caps.json` | [`src/hermes/reasoningPolicy.ts`](api_model_integration/src/hermes/reasoningPolicy.ts)<br>[`src/proxy/customRequest.ts`](api_model_integration/src/proxy/customRequest.ts) |
 | **官方 Cloud Code 与缓存容错** | 切换模型后历史 `thoughtSignature` / `thinking` 签名失效报 400、缺省工具 ID 每轮随机变化击穿前缀缓存，或缺少 Responses 协议支持 | 完整支持 **`OpenAI Chat` / `OpenAI Responses (/v1/responses)` / `Anthropic` / `Gemini Native`** 四协议翻译；保留 `thoughtSignature` 400 自动修复、**Cloud Code Claude `thinking` 签名异常自愈**、**确定性 SHA-256 工具调用 ID + 参数稳定序列化**、Anthropic `cache_control` 断点降级兜底与 **Gemini 4 Long Decode 多跳续传** | [`src/proxy.ts`](api_model_integration/src/proxy.ts)<br>[`src/proxy/translators/responses.ts`](api_model_integration/src/proxy/translators/responses.ts) |
 | **内置浏览器 Chrome 风格网页翻译** | Antigravity 内置浏览器缺乏原生整页翻译，或悬浮窗遮挡网页正文与干扰 AI 浏览器子代理 | 隔离世界无损 DOM 翻译引擎（默认整页替换 + 0ms 还原原文 / 双语对照），地址栏原生嵌入 `G文` 按钮、Google 翻译优先 + Bing 自动回退 + 4000 条 LRU 缓存、右键菜单与 `Alt+T` 快捷键，并严格排除 `mcpAppViews`（`agy-mcp-app://`）及在 AI 子代理接管时自动静默 | [`src/browserTranslate.ts`](api_model_integration/src/browserTranslate.ts)<br>[`src/customPreload.ts`](api_model_integration/src/customPreload.ts) |
@@ -189,14 +189,14 @@ antigravity-api-patch/
     │   ├── proxy.ts                                   # 本地回环代理主路由与 Cloud Code 容错透传层
     │   ├── hermes/                                    # 独立 Hermes 同构核心引擎（9 个零依赖纯 TS 模块）
     │   │   ├── dotenv.ts / yamlParser.ts              # 零依赖 .env 与 YAML 解析器
-    │   │   ├── providerRegistry.ts                    # 30 个服务商预设、别名归一化与紧凑渠道标签格式化
+    │   │   ├── providerRegistry.ts                    # 31 个服务商预设、别名归一化与紧凑渠道标签格式化
     │   │   ├── configLoader.ts / configWriter.ts      # 原子配置读写、密钥掩码、原生 > 子菜单展开与防撞哈希
     │   │   ├── modelDiscovery.ts                      # 多协议模型自动发现（含 supportedEfforts 透传）与磁盘缓存引擎
     │   │   ├── reasoningPolicy.ts                     # 4 层通用思考路由与全通道 400 降级学习缓存
     │   │   ├── geminiNativeAdapter.ts                 # Vertex Express / AI Studio 规范化与 Gemini 4 Long Decode 续传
     │   │   └── anthropicAdapter.ts                    # Claude 4.6+ / MiniMax M3 自适应思考适配
     │   ├── proxy/                                     # 代理子系统（customRequest、requestOptions、modelCatalog、translators/{openai,responses,anthropic,google}）
-    │   └── __tests__/                                 # 50 组 Vitest 单元与夹具部署测试（1,259 passed, 2 skipped）
+    │   └── __tests__/                                 # 50 组 Vitest 单元与夹具部署测试（1,263 passed, 2 skipped）
     ├── dist/                                          # 与 src/ 严格同步的预编译 JS 产物（CI 自动校验一致性）
     ├── scripts/                                       # deploy.mjs / runtime-patch.mjs / doctor.mjs / update-preflight.mjs / audit-i18n.mjs
     ├── docs/                                          # compatibility / configuration / providers / feature-parity 专题文档

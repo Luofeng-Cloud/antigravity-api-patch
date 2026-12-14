@@ -50,6 +50,24 @@ import { subagentRouting, SubagentRoutingError } from './subagentRouting';
 import { resolveConfiguredSubagentModel } from './subagentModels';
 import { reasoningReplayCache } from './reasoningReplay';
 
+const hasResponsesSubstantiveItem = (item: UpstreamJsonPayload['item']): boolean => {
+  if (!item || typeof item !== 'object') return false;
+  if (item.type === 'function_call') return true;
+  if (Array.isArray(item.content)) {
+    for (const part of item.content) {
+      if (part && ((typeof part.text === 'string' && part.text.length > 0) || (typeof part.refusal === 'string' && part.refusal.length > 0))) {
+        return true;
+      }
+    }
+  }
+  if (Array.isArray(item.summary)) {
+    for (const part of item.summary) {
+      if (part && typeof part.text === 'string' && part.text.length > 0) return true;
+    }
+  }
+  return false;
+};
+
 const circuits = new CircuitBreaker();
 interface UpstreamJsonPayload extends Record<string, unknown> {
   error?: unknown;
@@ -73,6 +91,11 @@ interface UpstreamJsonPayload extends Record<string, unknown> {
   content?: unknown;
   content_block?: { type?: string };
   delta?: string | { text?: unknown; thinking?: unknown; partial_json?: unknown; stop_reason?: string };
+  item?: {
+    type?: string;
+    content?: Array<{ text?: unknown; refusal?: unknown }>;
+    summary?: Array<{ text?: unknown }>;
+  };
   output?: Array<{ type?: string; arguments?: unknown; call_id?: string; id?: string }>;
   response?: { output?: Array<{ type?: string; arguments?: unknown; call_id?: string; id?: string }> };
   usageMetadata?: Record<string, unknown>;
@@ -1133,7 +1156,7 @@ export async function runCustomModelRequest(
                     throw new UpstreamError('Upstream sent malformed SSE JSON.');
                   }
                 }
-                if (chunk.error || chunk.type === 'error') {
+                if (chunk.error || chunk.type === 'error' || (format === 'responses' && chunk.type === 'response.failed')) {
                   loggedHttpError = true;
                   const streamErrJson = JSON.stringify(chunk);
                   log.warn(
@@ -1184,8 +1207,8 @@ export async function runCustomModelRequest(
                   chunkDelta?.partial_json ||
                   (format === 'responses' &&
                     ((typeof chunk.delta === 'string' && chunk.delta.length > 0) ||
-                      chunk.type === 'response.output_item.added' ||
-                      chunk.type === 'response.output_item.done')) ||
+                      ((chunk.type === 'response.output_item.added' || chunk.type === 'response.output_item.done') &&
+                        hasResponsesSubstantiveItem(chunk.item)))) ||
                   chunk.candidates?.[0]?.content?.parts?.length
                 )
                   upstreamOutput = true;
@@ -1239,12 +1262,18 @@ export async function runCustomModelRequest(
                     finishReason?: string;
                   } | null;
                 } catch (translateErr) {
+                  loggedHttpError = true;
+                  const rawErrMsg = (translateErr as Error)?.message || 'Upstream reported a stream error.';
+                  log.warn(
+                    `[Proxy] Upstream stream translation error for custom model ${model.name}: ${redactSensitiveText(rawErrMsg)}`,
+                  );
+                  const canRetryOrFallback = !emitted && !upstreamOutput;
                   throw new UpstreamError(
-                    (translateErr as Error)?.message || 'Upstream reported a stream error.',
+                    'Upstream reported a stream error.',
                     502,
-                    false,
+                    canRetryOrFallback,
                     0,
-                    false,
+                    canRetryOrFallback,
                   );
                 }
                 if (mapped) {

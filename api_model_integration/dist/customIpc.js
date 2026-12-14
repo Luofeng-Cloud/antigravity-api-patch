@@ -360,7 +360,13 @@ function buildRendererRefreshScript(roleIds) {
               return mergeRolesJson(origGetState());
             };
             rp.onDidChange = function (listener) {
-              var disp = origOnDidChange(listener);
+              var wrapped =
+                typeof listener === 'function'
+                  ? function (arg) {
+                      return listener(typeof arg === 'string' ? mergeRolesJson(arg) : arg);
+                    }
+                  : listener;
+              var disp = origOnDidChange(wrapped);
               if (listeners && typeof listener === 'function') listeners.add(listener);
               return {
                 dispose: function () {

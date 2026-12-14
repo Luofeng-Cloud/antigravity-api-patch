@@ -35,15 +35,29 @@ export async function diagnose(options = {}) {
   const dist = options.dist || path.join(root, 'dist');
   const missing = REQUIRED_BUILD_FILES.filter(name => !fs.existsSync(path.join(dist, name)));
   add('build', missing.length ? 'error' : 'ok', missing.length ? `Run npm run build; missing: ${missing.join(', ')}` : 'All required addon modules are present');
-  const modelsDir = options.models ? path.dirname(options.models) : path.join(os.homedir(), '.gemini', 'antigravity');
-  const yamlFile =
-    options.models && /\.ya?ml$/i.test(options.models)
-      ? path.resolve(options.models)
-      : path.join(modelsDir, 'hermes_models.yaml');
+  let yamlFile;
+  if (!options.models) {
+    yamlFile = path.join(os.homedir(), '.gemini', 'antigravity', 'hermes_models.yaml');
+  } else {
+    const resolvedModels = path.resolve(options.models);
+    const isFilePath =
+      /\.ya?ml$/i.test(resolvedModels) ||
+      (fs.existsSync(resolvedModels) && fs.statSync(resolvedModels).isFile());
+    yamlFile = isFilePath ? resolvedModels : path.join(resolvedModels, 'hermes_models.yaml');
+  }
   const configLoaderPath = path.join(dist, 'hermes', 'configLoader.js');
   if (!fs.existsSync(yamlFile)) add('models', 'info', `No ${path.basename(yamlFile)} configuration yet`);
   else if (!fs.existsSync(configLoaderPath)) {
     add('models', 'info', 'Build output missing; run npm run build before validating hermes_models.yaml.');
+  } else if (
+    path.basename(yamlFile) !== 'hermes_models.yaml' &&
+    path.basename(yamlFile) !== 'models.yaml'
+  ) {
+    add(
+      'models',
+      'error',
+      `Unsupported model file name "${path.basename(yamlFile)}"; pass a directory or a hermes_models.yaml / models.yaml file.`,
+    );
   } else {
     try {
       const { loadHermesModels } = require(configLoaderPath);
@@ -82,7 +96,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     for (let i = 2; i < process.argv.length; i++) {
       const arg = process.argv[i];
       if (arg === '--json') jsonOutput = true;
-      else if (names[arg] && process.argv[i + 1]) options[names[arg]] = process.argv[++i];
+      else if (names[arg] && process.argv[i + 1] && !process.argv[i + 1].startsWith('--')) options[names[arg]] = process.argv[++i];
       else throw new Error('Usage: npm run doctor -- [--json] [--resources PATH] [--models FILE] [--proxy-url URL]');
     }
     const report = await diagnose(options);
