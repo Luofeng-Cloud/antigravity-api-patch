@@ -1,7 +1,11 @@
 /** Custom-model integration installed alongside the current vendor desktop runtime. */
 import { app, dialog, session } from 'electron';
 import { installBrowserTranslate } from './browserTranslate';
-import { configureLiveModelRefresh, registerCustomModelHandlers } from './customIpc';
+import {
+  configureLiveModelRefresh,
+  registerCustomModelHandlers,
+  scheduleStartupOrchestratorRoleSync,
+} from './customIpc';
 import { getProxyPort, markLocalCatalogFastRefresh, setLanguageServerPortResolver, stopProxy } from './proxy';
 
 let installed = false;
@@ -143,6 +147,12 @@ export function install(getLanguageServerPort: () => number): void {
     });
     win.webContents.on('preload-error', (_event, _preload, error) => {
       console.error('[Model Patch] Preload failed:', error);
+    });
+    win.webContents.on('did-finish-load', () => {
+      if (win.isDestroyed() || isVendorAuxWindow(win)) return;
+      if (typeof scheduleStartupOrchestratorRoleSync === 'function') {
+        scheduleStartupOrchestratorRoleSync(win.webContents);
+      }
     });
   });
   app.on('will-quit', () => {

@@ -43,7 +43,7 @@
     return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 20;
   })();
   const DEFAULT_EXCLUDE_I18N =
-    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [data-effort], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, #ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-settings-preset-row, #ag-settings-lang-switch';
+    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [data-effort], [data-ag-executor-row], [data-ag-executor-submenu], [data-ag-executor-effort-menu], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, #ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-settings-preset-row, #ag-settings-lang-switch';
 
   const SELECTORS = Object.assign(
     {
@@ -2423,6 +2423,1076 @@
     scanModelTooltipsInTree(document.body);
   }
 
+  // ============================================================================
+  // 3.5 模型菜单独立 Executor 行 + 二/三级交互选择子菜单（与设置页实时同步，独立于汉化开关）
+  // ============================================================================
+  const EXEC_EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i;
+  const EXEC_LABEL_EFFORT_RE = /^(.*?)\s*\((low|medium|high|xhigh|extra\s+high|max)(?:\s+thinking)?\)\s*$/i;
+  const EXEC_EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const EXEC_EFFORT_DISPLAY = {
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'Extra',
+    max: 'Max'
+  };
+  const DEFAULT_EXEC_ROLE_ORDER = ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'];
+  const SAFE_ICON_URI_RE = /^(?:data:image\/|https:\/\/|http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/)/i;
+
+  function isSpecifiedModelValue(val) {
+    return val !== undefined && val !== null && val !== 0 && val !== '' && val !== 'MODEL_UNSPECIFIED';
+  }
+
+  function extractExecEffortKey(opt) {
+    if (!opt || typeof opt !== 'object') return '';
+    if (typeof opt.modelId === 'string') {
+      const m = EXEC_EFFORT_SUFFIX_RE.exec(opt.modelId);
+      if (m) return m[1].toLowerCase();
+    }
+    if (typeof opt.label === 'string') {
+      const m = EXEC_LABEL_EFFORT_RE.exec(opt.label);
+      if (m) {
+        const raw = m[2].toLowerCase().replace(/\s+/g, ' ');
+        return raw === 'extra high' ? 'xhigh' : raw;
+      }
+    }
+    return '';
+  }
+
+  function resolveExecEffortDisplayName(effortKey, grp) {
+    const key = String(effortKey || '').toLowerCase();
+    if (grp && Array.isArray(grp.supportedThinkingLevels)) {
+      for (let i = 0; i < grp.supportedThinkingLevels.length; i++) {
+        const lvl = grp.supportedThinkingLevels[i];
+        if (lvl && typeof lvl.thinkingSuffix === 'string' && lvl.thinkingSuffix.toLowerCase() === key) {
+          if (typeof lvl.thinkingDisplayName === 'string' && lvl.thinkingDisplayName.trim()) {
+            return lvl.thinkingDisplayName.trim();
+          }
+        }
+      }
+    }
+    return EXEC_EFFORT_DISPLAY[key] || key;
+  }
+
+  function formatExecutorOptionParts(opt, groupedModels) {
+    if (!opt || typeof opt !== 'object') return { name: '', effortKey: '', effortLabel: '' };
+    const modelId = typeof opt.modelId === 'string' ? opt.modelId : '';
+    const rawLabel = typeof opt.label === 'string' ? opt.label.trim() : '';
+    const suffixMatch = modelId ? EXEC_EFFORT_SUFFIX_RE.exec(modelId) : null;
+    if (suffixMatch) {
+      const groupKey = modelId.slice(0, -suffixMatch[0].length);
+      const effortKey = suffixMatch[1].toLowerCase();
+      const grp = groupedModels && typeof groupedModels === 'object' ? groupedModels[groupKey] : null;
+      const effortLabel = resolveExecEffortDisplayName(effortKey, grp);
+      if (grp && typeof grp.displayName === 'string' && grp.displayName.trim()) {
+        return { name: grp.displayName.trim(), effortKey, effortLabel };
+      }
+      const labelMatch = rawLabel ? EXEC_LABEL_EFFORT_RE.exec(rawLabel) : null;
+      if (labelMatch) {
+        return { name: labelMatch[1].trim(), effortKey, effortLabel };
+      }
+      const lower = rawLabel.toLowerCase();
+      const effLow = effortLabel.toLowerCase();
+      if (effLow && lower.endsWith(' ' + effLow)) {
+        return { name: rawLabel.slice(0, rawLabel.length - effLow.length - 1).trim(), effortKey, effortLabel };
+      }
+      return { name: rawLabel || groupKey, effortKey, effortLabel };
+    }
+    const labelMatch = rawLabel ? EXEC_LABEL_EFFORT_RE.exec(rawLabel) : null;
+    if (labelMatch) {
+      const rawEff = labelMatch[2].toLowerCase().replace(/\s+/g, ' ');
+      const effortKey = rawEff === 'extra high' ? 'xhigh' : rawEff;
+      return {
+        name: labelMatch[1].trim(),
+        effortKey,
+        effortLabel: EXEC_EFFORT_DISPLAY[effortKey] || effortKey
+      };
+    }
+    return { name: rawLabel, effortKey: '', effortLabel: '' };
+  }
+
+  function formatExecutorOptionLabel(opt, groupedModels, hideThinkingEffort) {
+    const parts = formatExecutorOptionParts(opt, groupedModels);
+    if (!parts.name) return '';
+    return parts.effortLabel && !hideThinkingEffort ? parts.name + ' ' + parts.effortLabel : parts.name;
+  }
+
+  function resolveDefaultExecutorOption(executors, executorRoles) {
+    if (!Array.isArray(executors) || executors.length === 0) return null;
+    const roleOrder =
+      Array.isArray(executorRoles) && executorRoles.length > 0 ? executorRoles : DEFAULT_EXEC_ROLE_ORDER;
+    for (let r = 0; r < roleOrder.length; r++) {
+      const baseId = roleOrder[r];
+      if (typeof baseId !== 'string' || !baseId) continue;
+      const matches = [];
+      for (let i = 0; i < executors.length; i++) {
+        const opt = executors[i];
+        if (opt && !opt.disabled && typeof opt.modelId === 'string' && opt.modelId.replace(EXEC_EFFORT_SUFFIX_RE, '') === baseId) {
+          matches.push(opt);
+        }
+      }
+      if (matches.length > 0) {
+        let best = matches[0];
+        for (let m = 0; m < matches.length; m++) {
+          const eff = extractExecEffortKey(matches[m]);
+          if (eff === 'high') return matches[m];
+          if (EXEC_EFFORT_ORDER.indexOf(eff) > EXEC_EFFORT_ORDER.indexOf(extractExecEffortKey(best))) {
+            best = matches[m];
+          }
+        }
+        return best;
+      }
+    }
+    for (let i = 0; i < executors.length; i++) {
+      if (executors[i] && !executors[i].disabled && extractExecEffortKey(executors[i]) === 'high') {
+        return executors[i];
+      }
+    }
+    for (let i = 0; i < executors.length; i++) {
+      if (executors[i] && !executors[i].disabled) return executors[i];
+    }
+    return executors[0] || null;
+  }
+
+  function resolveActiveExecutorOption(executors, execPref, executorRoles) {
+    if (!Array.isArray(executors) || executors.length === 0) return null;
+    if (isSpecifiedModelValue(execPref)) {
+      for (let i = 0; i < executors.length; i++) {
+        if (executors[i] && !executors[i].disabled && executors[i].value === execPref) {
+          return executors[i];
+        }
+      }
+    }
+    return resolveDefaultExecutorOption(executors, executorRoles);
+  }
+
+  function groupExecutorCandidates(executors, groupedModels, hideThinkingEffort) {
+    if (!Array.isArray(executors) || executors.length === 0) return [];
+    const familyMap = new Map();
+    const ordered = [];
+
+    for (let i = 0; i < executors.length; i++) {
+      const opt = executors[i];
+      if (!opt || opt.disabled || !isSpecifiedModelValue(opt.value)) continue;
+      const modelId = typeof opt.modelId === 'string' ? opt.modelId : '';
+      const suffixMatch = modelId ? EXEC_EFFORT_SUFFIX_RE.exec(modelId) : null;
+      const parts = formatExecutorOptionParts(opt, groupedModels);
+      let groupKey = '';
+      if (suffixMatch) {
+        groupKey = modelId.slice(0, -suffixMatch[0].length);
+      } else if (parts.effortKey && parts.name) {
+        groupKey = 'label:' + parts.name.toLowerCase();
+      }
+      if (!groupKey || !parts.effortKey) {
+        ordered.push({ kind: 'model', option: opt, label: parts.name || String(opt.label || '') });
+        continue;
+      }
+      let fam = familyMap.get(groupKey);
+      if (!fam) {
+        fam = {
+          kind: 'family',
+          groupKey,
+          base: parts.name || groupKey,
+          efforts: [],
+          effortLabels: new Map(),
+          byEffort: new Map(),
+          iconDetails: opt.iconDetails || null
+        };
+        familyMap.set(groupKey, fam);
+        ordered.push(fam);
+      }
+      if (!fam.byEffort.has(parts.effortKey)) {
+        fam.efforts.push(parts.effortKey);
+        fam.byEffort.set(parts.effortKey, opt);
+        fam.effortLabels.set(parts.effortKey, parts.effortLabel || EXEC_EFFORT_DISPLAY[parts.effortKey] || parts.effortKey);
+      }
+      if (!fam.iconDetails && opt.iconDetails) {
+        fam.iconDetails = opt.iconDetails;
+      }
+    }
+
+    const result = [];
+    for (let i = 0; i < ordered.length; i++) {
+      const entry = ordered[i];
+      if (entry.kind === 'model') {
+        result.push(entry);
+        continue;
+      }
+      const grp = groupedModels && typeof groupedModels === 'object' ? groupedModels[entry.groupKey] : null;
+      if (grp && Array.isArray(grp.supportedThinkingLevels)) {
+        const grpOrder = [];
+        for (let k = 0; k < grp.supportedThinkingLevels.length; k++) {
+          const s = grp.supportedThinkingLevels[k] && grp.supportedThinkingLevels[k].thinkingSuffix;
+          if (typeof s === 'string') grpOrder.push(s.toLowerCase());
+        }
+        entry.efforts.sort((a, b) => {
+          const ia = grpOrder.indexOf(a);
+          const ib = grpOrder.indexOf(b);
+          if (ia !== -1 && ib !== -1) return ia - ib;
+          if (ia !== -1) return -1;
+          if (ib !== -1) return 1;
+          return EXEC_EFFORT_ORDER.indexOf(a) - EXEC_EFFORT_ORDER.indexOf(b);
+        });
+      } else {
+        entry.efforts.sort((a, b) => EXEC_EFFORT_ORDER.indexOf(a) - EXEC_EFFORT_ORDER.indexOf(b));
+      }
+      if (hideThinkingEffort || entry.efforts.length < 2) {
+        const pickedEffort = entry.byEffort.has('high')
+          ? 'high'
+          : entry.byEffort.has('medium')
+            ? 'medium'
+            : entry.efforts[0];
+        const pickedOpt = entry.byEffort.get(pickedEffort);
+        if (pickedOpt) {
+          result.push({
+            kind: 'model',
+            option: pickedOpt,
+            groupKey: entry.groupKey,
+            familyOptions: Array.from(entry.byEffort.values()),
+            label: hideThinkingEffort ? entry.base : formatExecutorOptionLabel(pickedOpt, groupedModels, false)
+          });
+        }
+      } else {
+        result.push(entry);
+      }
+    }
+    return result;
+  }
+
+  function pickEffectiveFamilyEffort(fam, activeOpt, defaultOpt) {
+    if (!fam || !fam.byEffort) return '';
+    if (activeOpt) {
+      for (const [eff, opt] of fam.byEffort.entries()) {
+        if (opt.value === activeOpt.value) return eff;
+      }
+    }
+    if (defaultOpt) {
+      for (const [eff, opt] of fam.byEffort.entries()) {
+        if (opt.value === defaultOpt.value) return eff;
+      }
+    }
+    if (fam.byEffort.has('high')) return 'high';
+    if (fam.byEffort.has('medium')) return 'medium';
+    return fam.efforts[0] || '';
+  }
+
+  function findSettingsStoreFromRoot() {
+    try {
+      const root = document.getElementById('root') || (document.body && document.body.firstElementChild);
+      if (!root) return null;
+      const keys = Object.keys(root);
+      let start = null;
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (k.startsWith('__reactContainer$')) {
+          const v = root[k];
+          start = v && v.stateNode && v.stateNode.current ? v.stateNode.current : v;
+          break;
+        }
+        if (k.startsWith('__reactFiber$')) {
+          start = root[k];
+          break;
+        }
+      }
+      if (!start) return null;
+      const stack = [start];
+      let steps = 0;
+      while (stack.length > 0 && steps < 800) {
+        const f = stack.pop();
+        steps++;
+        if (!f) continue;
+        const val = f.memoizedProps && f.memoizedProps.value;
+        if (val && typeof val === 'object' && typeof val.getState === 'function') {
+          try {
+            const st = val.getState();
+            if (st && typeof st.getPrefValue === 'function' && typeof st.setPrefValue === 'function') {
+              return val;
+            }
+          } catch (e) {}
+        }
+        if (f.sibling) stack.push(f.sibling);
+        if (f.child) stack.push(f.child);
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function readExecutorFiberContext(orchRow) {
+    const result = {
+      modelSelectorCtx: null,
+      settingsStore: null,
+      executorRoles: null
+    };
+    if (!orchRow) return result;
+    try {
+      const keys = Object.keys(orchRow);
+      let fiber = null;
+      for (let i = 0; i < keys.length; i++) {
+        if (keys[i].startsWith('__reactFiber$')) {
+          fiber = orchRow[keys[i]];
+          break;
+        }
+      }
+      const inspectVal = (val) => {
+        if (!val || typeof val !== 'object') return;
+        if (!result.modelSelectorCtx && Array.isArray(val.orchestratorExecutors) && Array.isArray(val.modelOptions)) {
+          result.modelSelectorCtx = val;
+        }
+        if (!result.settingsStore && typeof val.getState === 'function') {
+          try {
+            const st = val.getState();
+            if (st && typeof st.getPrefValue === 'function' && typeof st.setPrefValue === 'function') {
+              result.settingsStore = val;
+            }
+          } catch (e) {}
+        }
+      };
+      let hops = 0;
+      while (fiber && hops < 250) {
+        hops++;
+        if (fiber.memoizedProps && typeof fiber.memoizedProps === 'object') {
+          inspectVal(fiber.memoizedProps.value);
+        }
+        let dep = fiber.dependencies && fiber.dependencies.firstContext;
+        let depCount = 0;
+        while (dep && depCount < 30) {
+          depCount++;
+          inspectVal(dep.memoizedValue !== undefined ? dep.memoizedValue : dep.context && dep.context._currentValue);
+          dep = dep.next;
+        }
+        if (!result.executorRoles && fiber.memoizedState) {
+          let hook = fiber.memoizedState;
+          let hCount = 0;
+          while (hook && hCount < 40) {
+            hCount++;
+            const ms = hook.memoizedState;
+            const cand = Array.isArray(ms) ? ms[0] : ms;
+            if (cand && typeof cand === 'object' && Array.isArray(cand.executors) && Array.isArray(cand.orchestrators)) {
+              result.executorRoles = cand.executors;
+              break;
+            }
+            hook = hook.next;
+          }
+        }
+        if (result.modelSelectorCtx && result.settingsStore && result.executorRoles) break;
+        fiber = fiber.return;
+      }
+    } catch (e) {}
+    if (!result.settingsStore) {
+      result.settingsStore = findSettingsStoreFromRoot();
+    }
+    if (!result.executorRoles) {
+      const customRoles = window.__agCustomOrchestratorRoles;
+      if (customRoles && Array.isArray(customRoles.executors) && customRoles.executors.length > 0) {
+        const merged = DEFAULT_EXEC_ROLE_ORDER.slice();
+        for (let i = 0; i < customRoles.executors.length; i++) {
+          const cid = customRoles.executors[i];
+          if (typeof cid === 'string' && cid && merged.indexOf(cid) === -1) merged.push(cid);
+        }
+        result.executorRoles = merged;
+      }
+    }
+    return result;
+  }
+
+  function createExecSvgIcon(kind) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(ns, 'path');
+    if (kind === 'check') {
+      path.setAttribute('d', 'M20 6 9 17l-5-5');
+    } else {
+      path.setAttribute('d', 'm9 18 6-6-6-6');
+    }
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function createExecModelIconNode(iconDetails, reserveSlot) {
+    const isDark = detectThemeIsDark();
+    const rawUri = iconDetails
+      ? isDark
+        ? iconDetails.darkUri || iconDetails.uri
+        : iconDetails.uri || iconDetails.darkUri
+      : '';
+    const uri = typeof rawUri === 'string' && SAFE_ICON_URI_RE.test(rawUri.trim()) ? rawUri.trim() : '';
+    if (uri) {
+      const wrap = document.createElement('span');
+      wrap.setAttribute('data-icon', '');
+      wrap.className = 'inline-flex shrink-0 items-center justify-center w-3.5 h-3.5';
+      const img = document.createElement('img');
+      img.src = uri;
+      img.alt = '';
+      img.width = 14;
+      img.height = 14;
+      img.className = 'w-3.5 h-3.5 object-contain shrink-0';
+      wrap.appendChild(img);
+      return wrap;
+    }
+    if (reserveSlot) {
+      const spacer = document.createElement('span');
+      spacer.setAttribute('data-icon', '');
+      spacer.className = 'inline-flex shrink-0 w-3.5 h-3.5';
+      return spacer;
+    }
+    return null;
+  }
+
+  function positionFloatingSubmenu(popupEl, anchorEl, gapPx) {
+    if (!popupEl || !anchorEl) return;
+    const gap = typeof gapPx === 'number' ? gapPx : 4;
+    const rect = anchorEl.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+
+    popupEl.style.visibility = 'hidden';
+    popupEl.style.left = '0px';
+    popupEl.style.top = '0px';
+    const popRect = popupEl.getBoundingClientRect();
+    const popW = popRect.width || 224;
+    const popH = popRect.height || 180;
+
+    let left = rect.right + gap;
+    if (left + popW > vw - 8) {
+      const flipped = rect.left - popW - gap;
+      left = flipped >= 8 ? flipped : Math.max(8, vw - popW - 8);
+    }
+    let top = rect.top - 4;
+    if (top + popH > vh - 8) {
+      top = Math.max(8, vh - popH - 8);
+    }
+    if (top < 8) top = 8;
+
+    popupEl.style.left = Math.round(left) + 'px';
+    popupEl.style.top = Math.round(top) + 'px';
+    popupEl.style.visibility = 'visible';
+  }
+
+  function isOrchestratorRowServerDefault(orchRow) {
+    const plannerEl = orchRow && orchRow.querySelector ? orchRow.querySelector('[data-testid="model-selector-orchestrator-model"]') : null;
+    const txt = plannerEl ? (plannerEl.textContent || '').trim() : '';
+    return txt.startsWith('Default (') || txt === 'Default' || txt.startsWith('默认');
+  }
+
+  function commitExecutorSelection(ctxBundle, orchRow, execRow, chosenOpt) {
+    if (!chosenOpt || !isSpecifiedModelValue(chosenOpt.value)) return false;
+    const { modelSelectorCtx, settingsStore } = ctxBundle || {};
+    const st = settingsStore && typeof settingsStore.getState === 'function' ? settingsStore.getState() : null;
+    if (!st) return false;
+    try {
+      const curPlannerPref = typeof st.getPrefValue === 'function' ? st.getPrefValue('orchestratorModel') : 0;
+      const curExecPref = typeof st.getPrefValue === 'function' ? st.getPrefValue('orchestratorExecutorModel') : 0;
+      const needExitServerDefault =
+        isOrchestratorRowServerDefault(orchRow) &&
+        !isSpecifiedModelValue(curPlannerPref) &&
+        !isSpecifiedModelValue(curExecPref);
+      const defaultPlanner =
+        (modelSelectorCtx && modelSelectorCtx.orchestratorDefaultPlanner) ||
+        (modelSelectorCtx &&
+          Array.isArray(modelSelectorCtx.orchestratorPlanners) &&
+          modelSelectorCtx.orchestratorPlanners[0]) ||
+        null;
+      if (needExitServerDefault && defaultPlanner && isSpecifiedModelValue(defaultPlanner.value) && typeof st.setPrefValues === 'function') {
+        void st.setPrefValues({
+          orchestratorModel: defaultPlanner.value,
+          orchestratorExecutorModel: chosenOpt.value
+        });
+      } else if (typeof st.setPrefValue === 'function') {
+        void st.setPrefValue('orchestratorExecutorModel', chosenOpt.value);
+      } else {
+        return false;
+      }
+      const groupedModels =
+        modelSelectorCtx &&
+        modelSelectorCtx.userStatus &&
+        modelSelectorCtx.userStatus.cascadeModelConfigData &&
+        modelSelectorCtx.userStatus.cascadeModelConfigData.groupedModels;
+      const nextLabel = formatExecutorOptionLabel(
+        chosenOpt,
+        groupedModels,
+        !!(modelSelectorCtx && modelSelectorCtx.hideThinkingEffort)
+      );
+      if (execRow) {
+        const lblEl = execRow.querySelector('[data-ag-executor-model="1"]');
+        if (lblEl && nextLabel) lblEl.textContent = nextLabel;
+        if (nextLabel) execRow.setAttribute('title', 'Executor: ' + nextLabel);
+      }
+      closeAllExecutorSubmenus();
+      if (modelSelectorCtx && typeof modelSelectorCtx.setIsOpen === 'function') {
+        try {
+          modelSelectorCtx.setIsOpen(false);
+        } catch (e) {}
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  let activeExecSubmenuEl = null;
+  let activeExecEffortEl = null;
+  let activeExecAnchorRow = null;
+  let execCloseTimer = null;
+  let execEffortCloseTimer = null;
+
+  function cancelExecCloseTimer() {
+    if (execCloseTimer) {
+      clearTimeout(execCloseTimer);
+      execCloseTimer = null;
+    }
+  }
+
+  function cancelExecEffortCloseTimer() {
+    if (execEffortCloseTimer) {
+      clearTimeout(execEffortCloseTimer);
+      execEffortCloseTimer = null;
+    }
+  }
+
+  function closeExecutorEffortMenu() {
+    cancelExecEffortCloseTimer();
+    if (activeExecEffortEl) {
+      try {
+        activeExecEffortEl.remove();
+      } catch (e) {}
+      activeExecEffortEl = null;
+    }
+    if (activeExecSubmenuEl) {
+      const highlighted = activeExecSubmenuEl.querySelectorAll('[data-ag-effort-open="1"]');
+      for (let i = 0; i < highlighted.length; i++) highlighted[i].removeAttribute('data-ag-effort-open');
+    }
+  }
+
+  function closeAllExecutorSubmenus() {
+    cancelExecCloseTimer();
+    closeExecutorEffortMenu();
+    if (activeExecSubmenuEl) {
+      try {
+        activeExecSubmenuEl.remove();
+      } catch (e) {}
+      activeExecSubmenuEl = null;
+    }
+    if (activeExecAnchorRow) {
+      activeExecAnchorRow.removeAttribute('data-ag-open');
+      activeExecAnchorRow.setAttribute('aria-expanded', 'false');
+      activeExecAnchorRow = null;
+    }
+  }
+
+  function scheduleCloseAllExecutorSubmenus(delayMs) {
+    cancelExecCloseTimer();
+    execCloseTimer = setTimeout(() => {
+      execCloseTimer = null;
+      closeAllExecutorSubmenus();
+    }, typeof delayMs === 'number' ? delayMs : 160);
+  }
+
+  function scheduleCloseExecutorEffortMenu(delayMs) {
+    cancelExecEffortCloseTimer();
+    execEffortCloseTimer = setTimeout(() => {
+      execEffortCloseTimer = null;
+      closeExecutorEffortMenu();
+    }, typeof delayMs === 'number' ? delayMs : 140);
+  }
+
+  function openExecutorEffortFlyout(fam, famRowEl, activeOpt, ctxBundle, orchRow, execRow) {
+    closeExecutorEffortMenu();
+    if (!fam || !famRowEl || !document.body) return;
+    famRowEl.setAttribute('data-ag-effort-open', '1');
+
+    const pop = document.createElement('div');
+    pop.setAttribute('role', 'menu');
+    pop.setAttribute('data-ag-executor-effort-menu', '1');
+    pop.className =
+      'ag-executor-submenu agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring min-w-40 p-1 gap-px flex flex-col';
+    pop.style.position = 'fixed';
+    pop.style.zIndex = '6060';
+
+    pop.addEventListener('mouseenter', () => {
+      cancelExecCloseTimer();
+      cancelExecEffortCloseTimer();
+    });
+    pop.addEventListener('mouseleave', () => {
+      scheduleCloseExecutorEffortMenu(150);
+      scheduleCloseAllExecutorSubmenus(180);
+    });
+    pop.addEventListener('click', (e) => e.stopPropagation());
+
+    for (let i = 0; i < fam.efforts.length; i++) {
+      const effKey = fam.efforts[i];
+      const opt = fam.byEffort.get(effKey);
+      if (!opt) continue;
+      const isSelected = !!(activeOpt && activeOpt.value === opt.value);
+      const item = document.createElement('div');
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', isSelected ? 'true' : 'false');
+      item.setAttribute('data-ag-executor-effort', effKey);
+      item.className =
+        'ag-executor-item agy-overlay-item w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-2 ' +
+        (isSelected ? 'text-foreground' : 'text-secondary-foreground');
+      if (isSelected) item.setAttribute('data-selected', 'true');
+
+      const lbl = document.createElement('span');
+      lbl.className = 'text-sm truncate';
+      lbl.textContent = fam.effortLabels.get(effKey) || EXEC_EFFORT_DISPLAY[effKey] || effKey;
+      item.appendChild(lbl);
+
+      if (isSelected) {
+        const chk = document.createElement('span');
+        chk.className = 'flex shrink-0 items-center opacity-80';
+        chk.appendChild(createExecSvgIcon('check'));
+        item.appendChild(chk);
+      }
+
+      item.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        commitExecutorSelection(ctxBundle, orchRow, execRow, opt);
+      });
+      pop.appendChild(item);
+    }
+
+    document.body.appendChild(pop);
+    activeExecEffortEl = pop;
+    positionFloatingSubmenu(pop, famRowEl, 4);
+  }
+
+  function openExecutorSubmenu(orchRow, execRow) {
+    if (!orchRow || !execRow || !document.body) return;
+    cancelExecCloseTimer();
+    if (activeExecAnchorRow === execRow && activeExecSubmenuEl && activeExecSubmenuEl.isConnected) {
+      positionFloatingSubmenu(activeExecSubmenuEl, execRow, 4);
+      return;
+    }
+    closeAllExecutorSubmenus();
+
+    const ctxBundle = readExecutorFiberContext(orchRow);
+    const { modelSelectorCtx, settingsStore, executorRoles } = ctxBundle;
+    if (!modelSelectorCtx || !Array.isArray(modelSelectorCtx.orchestratorExecutors) || modelSelectorCtx.orchestratorExecutors.length === 0) {
+      return;
+    }
+
+    let execPref;
+    try {
+      const st = settingsStore && typeof settingsStore.getState === 'function' ? settingsStore.getState() : null;
+      if (st && typeof st.getPrefValue === 'function') execPref = st.getPrefValue('orchestratorExecutorModel');
+    } catch (e) {}
+
+    const groupedModels =
+      modelSelectorCtx.userStatus &&
+      modelSelectorCtx.userStatus.cascadeModelConfigData &&
+      modelSelectorCtx.userStatus.cascadeModelConfigData.groupedModels;
+    const hideThinkingEffort = !!modelSelectorCtx.hideThinkingEffort;
+    const defaultExec = resolveDefaultExecutorOption(modelSelectorCtx.orchestratorExecutors, executorRoles);
+    const activeExec = resolveActiveExecutorOption(modelSelectorCtx.orchestratorExecutors, execPref, executorRoles);
+    const rows = groupExecutorCandidates(modelSelectorCtx.orchestratorExecutors, groupedModels, hideThinkingEffort);
+    if (rows.length === 0) return;
+
+    let anyHasIcon = false;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const ic = r.kind === 'family' ? r.iconDetails : r.option && r.option.iconDetails;
+      if (ic && (ic.uri || ic.darkUri)) {
+        anyHasIcon = true;
+        break;
+      }
+    }
+
+    const pop = document.createElement('div');
+    pop.setAttribute('role', 'menu');
+    pop.setAttribute('data-ag-executor-submenu', '1');
+    pop.className =
+      'ag-executor-submenu agy-overlay surface-glass bg-card text-foreground rounded-[10px] border border-border shadow-md outline-none no-focus-ring min-w-56 max-h-[min(360px,calc(100dvh-24px))] overflow-y-auto scrollbar-none p-1 gap-px flex flex-col';
+    pop.style.position = 'fixed';
+    pop.style.zIndex = '6050';
+
+    pop.addEventListener('mouseenter', () => cancelExecCloseTimer());
+    pop.addEventListener('mouseleave', () => scheduleCloseAllExecutorSubmenus(160));
+    pop.addEventListener('click', (e) => e.stopPropagation());
+
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (r.kind === 'model') {
+        const isSelected = Boolean(
+          activeExec &&
+            (activeExec.value === r.option.value ||
+              (Array.isArray(r.familyOptions) && r.familyOptions.some((o) => o && o.value === activeExec.value)))
+        );
+        const item = document.createElement('div');
+        item.setAttribute('role', 'menuitem');
+        item.setAttribute('data-ag-executor-option', String(r.option.value));
+        item.className =
+          'ag-executor-item agy-overlay-item w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 ' +
+          (isSelected ? 'text-foreground' : 'text-secondary-foreground');
+        if (isSelected) item.setAttribute('data-selected', 'true');
+
+        const left = document.createElement('span');
+        left.className = 'flex items-center gap-1.5 min-w-0 flex-1 truncate';
+        const iconNode = createExecModelIconNode(r.option.iconDetails, anyHasIcon);
+        if (iconNode) left.appendChild(iconNode);
+        const nameEl = document.createElement('span');
+        nameEl.className = 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-sm text-left';
+        nameEl.textContent = r.label;
+        left.appendChild(nameEl);
+        item.appendChild(left);
+
+        if (isSelected) {
+          const chk = document.createElement('span');
+          chk.className = 'flex shrink-0 pl-1 opacity-80';
+          chk.appendChild(createExecSvgIcon('check'));
+          item.appendChild(chk);
+        }
+
+        item.addEventListener('mouseenter', () => closeExecutorEffortMenu());
+        item.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          commitExecutorSelection(ctxBundle, orchRow, execRow, r.option);
+        });
+        pop.appendChild(item);
+        continue;
+      }
+
+      // Family row with 3rd-level thinking effort flyout
+      const eff = pickEffectiveFamilyEffort(r, activeExec, defaultExec);
+      const effOpt = r.byEffort.get(eff) || r.byEffort.get(r.efforts[0]);
+      if (!effOpt) continue;
+      let isSelected = false;
+      if (activeExec) {
+        for (const opt of r.byEffort.values()) {
+          if (opt.value === activeExec.value) {
+            isSelected = true;
+            break;
+          }
+        }
+      }
+
+      const item = document.createElement('div');
+      item.setAttribute('role', 'menuitem');
+      item.setAttribute('aria-haspopup', 'menu');
+      item.setAttribute('data-ag-executor-family', r.groupKey);
+      item.className =
+        'ag-executor-item ag-executor-family-item agy-overlay-item group w-full pr-2 pl-2 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center justify-between rounded-md py-1 gap-1.5 ' +
+        (isSelected ? 'text-foreground' : 'text-secondary-foreground');
+      if (isSelected) item.setAttribute('data-selected', 'true');
+
+      const left = document.createElement('span');
+      left.className = 'flex items-center gap-1.5 min-w-0 flex-1 truncate';
+      const iconNode = createExecModelIconNode(r.iconDetails || effOpt.iconDetails, anyHasIcon);
+      if (iconNode) left.appendChild(iconNode);
+      const baseEl = document.createElement('span');
+      baseEl.className = 'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap text-sm text-left';
+      baseEl.textContent = r.base;
+      left.appendChild(baseEl);
+      const effEl = document.createElement('span');
+      effEl.className = 'shrink-0 opacity-70 text-sm';
+      effEl.textContent = r.effortLabels.get(eff) || EXEC_EFFORT_DISPLAY[eff] || eff;
+      left.appendChild(effEl);
+      item.appendChild(left);
+
+      const trailing = document.createElement('span');
+      trailing.className = 'ag-executor-trailing flex shrink-0 pl-1 items-center';
+      if (isSelected) {
+        const chk = document.createElement('span');
+        chk.className = 'ag-executor-check flex items-center opacity-80';
+        chk.appendChild(createExecSvgIcon('check'));
+        trailing.appendChild(chk);
+      }
+      const chev = document.createElement('span');
+      chev.className = 'ag-executor-chevron flex items-center opacity-50';
+      chev.appendChild(createExecSvgIcon('chevron'));
+      trailing.appendChild(chev);
+      item.appendChild(trailing);
+
+      item.addEventListener('mouseenter', () => {
+        cancelExecCloseTimer();
+        cancelExecEffortCloseTimer();
+        openExecutorEffortFlyout(r, item, activeExec, ctxBundle, orchRow, execRow);
+      });
+      item.addEventListener('mouseleave', () => {
+        scheduleCloseExecutorEffortMenu(150);
+      });
+      item.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        commitExecutorSelection(ctxBundle, orchRow, execRow, effOpt);
+      });
+
+      pop.appendChild(item);
+    }
+
+    document.body.appendChild(pop);
+    activeExecSubmenuEl = pop;
+    activeExecAnchorRow = execRow;
+    execRow.setAttribute('data-ag-open', '1');
+    execRow.setAttribute('aria-expanded', 'true');
+    positionFloatingSubmenu(pop, execRow, 4);
+  }
+
+  function bindSiblingMenuHoverClose(menuEl, execRow) {
+    if (!menuEl || menuEl.__ag_exec_hover_bound) return;
+    menuEl.__ag_exec_hover_bound = true;
+    const onPointerOver = (e) => {
+      if (!activeExecSubmenuEl) return;
+      const target = e.target && e.target.nodeType === 1 ? e.target : null;
+      if (!target) return;
+      const row = target.closest('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]');
+      if (row && row !== activeExecAnchorRow && !row.hasAttribute('data-ag-executor-row')) {
+        closeAllExecutorSubmenus();
+      }
+    };
+    const onScroll = () => {
+      if (activeExecAnchorRow && activeExecSubmenuEl && activeExecAnchorRow.isConnected) {
+        positionFloatingSubmenu(activeExecSubmenuEl, activeExecAnchorRow, 4);
+        closeExecutorEffortMenu();
+      }
+    };
+    menuEl.addEventListener('pointerover', onPointerOver, true);
+    menuEl.addEventListener('scroll', onScroll, true);
+  }
+
+  function syncExecutorRowForOrchestrator(orchRow) {
+    if (!orchRow || orchRow.nodeType !== 1 || !orchRow.parentElement) return;
+    const parent = orchRow.parentElement;
+    const existing = parent.querySelector(':scope > [data-ag-executor-row="1"]');
+    const ctxBundle = readExecutorFiberContext(orchRow);
+    const { modelSelectorCtx, settingsStore, executorRoles } = ctxBundle;
+
+    if (!modelSelectorCtx || !Array.isArray(modelSelectorCtx.orchestratorExecutors) || modelSelectorCtx.orchestratorExecutors.length === 0) {
+      if (existing) {
+        if (activeExecAnchorRow === existing) closeAllExecutorSubmenus();
+        existing.remove();
+      }
+      return;
+    }
+
+    let execPref;
+    try {
+      const st = settingsStore && typeof settingsStore.getState === 'function' ? settingsStore.getState() : null;
+      if (st && typeof st.getPrefValue === 'function') execPref = st.getPrefValue('orchestratorExecutorModel');
+    } catch (e) {}
+
+    const activeExec = resolveActiveExecutorOption(modelSelectorCtx.orchestratorExecutors, execPref, executorRoles);
+    if (!activeExec) {
+      if (existing) {
+        if (activeExecAnchorRow === existing) closeAllExecutorSubmenus();
+        existing.remove();
+      }
+      return;
+    }
+
+    const groupedModels =
+      modelSelectorCtx.userStatus &&
+      modelSelectorCtx.userStatus.cascadeModelConfigData &&
+      modelSelectorCtx.userStatus.cascadeModelConfigData.groupedModels;
+    const labelText = formatExecutorOptionLabel(activeExec, groupedModels, !!modelSelectorCtx.hideThinkingEffort);
+    if (!labelText) return;
+
+    let execRow = existing;
+    if (!execRow) {
+      execRow = document.createElement('div');
+      execRow.setAttribute('role', 'menuitem');
+      execRow.setAttribute('tabindex', '-1');
+      execRow.setAttribute('aria-haspopup', 'menu');
+      execRow.setAttribute('aria-expanded', 'false');
+      execRow.setAttribute('data-ag-executor-row', '1');
+      execRow.setAttribute('data-testid', 'model-selector-executor');
+      execRow.setAttribute('data-model-label', 'Executor');
+      execRow.className =
+        'ag-executor-row agy-overlay-item group w-full pr-2 pl-2 [&:has(>span:first-child>[data-icon]:first-child)]:pl-1.5 text-left text-compact cursor-pointer outline-none no-focus-ring transition-colors select-none flex items-center rounded-md py-1 gap-1.5 justify-between text-secondary-foreground hover:bg-secondary hover:text-foreground';
+
+      const left = document.createElement('span');
+      left.className = 'flex items-center gap-1.5 min-w-0 flex-1 truncate';
+
+      if (orchRow.querySelector('[data-icon], svg, img')) {
+        const spacer = document.createElement('span');
+        spacer.setAttribute('data-icon', '');
+        spacer.className = 'inline-flex shrink-0 w-3.5 h-3.5';
+        left.appendChild(spacer);
+      }
+
+      const titleSpan = document.createElement('span');
+      titleSpan.className =
+        'shrink-0 text-sm text-left supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))]';
+      titleSpan.textContent = 'Executor';
+      left.appendChild(titleSpan);
+
+      const modelSpan = document.createElement('span');
+      modelSpan.setAttribute('data-ag-executor-model', '1');
+      modelSpan.className =
+        'min-w-0 overflow-x-clip text-ellipsis whitespace-nowrap supports-[text-box:trim-both_cap_alphabetic]:[text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:my-[max(0px,calc((1lh-1cap)/2))] opacity-70 text-sm';
+      left.appendChild(modelSpan);
+
+      const chevronWrap = document.createElement('span');
+      chevronWrap.className = 'flex shrink-0 pl-1 opacity-50';
+      chevronWrap.appendChild(createExecSvgIcon('chevron'));
+
+      execRow.appendChild(left);
+      execRow.appendChild(chevronWrap);
+
+      execRow.addEventListener('mouseenter', () => {
+        openExecutorSubmenu(orchRow, execRow);
+      });
+      execRow.addEventListener('mouseleave', () => {
+        scheduleCloseAllExecutorSubmenus(160);
+      });
+      execRow.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (activeExecAnchorRow === execRow && activeExecSubmenuEl && activeExecSubmenuEl.isConnected) {
+          closeAllExecutorSubmenus();
+        } else {
+          openExecutorSubmenu(orchRow, execRow);
+        }
+      });
+
+      orchRow.after(execRow);
+      const menuEl = orchRow.closest('[role="menu"]');
+      if (menuEl) bindSiblingMenuHoverClose(menuEl, execRow);
+    } else if (execRow.previousElementSibling !== orchRow) {
+      orchRow.after(execRow);
+    }
+
+    const modelSpan = execRow.querySelector('[data-ag-executor-model="1"]');
+    if (modelSpan && modelSpan.textContent !== labelText) {
+      modelSpan.textContent = labelText;
+    }
+    const nextTitle = 'Executor: ' + labelText;
+    if (execRow.getAttribute('title') !== nextTitle) {
+      execRow.setAttribute('title', nextTitle);
+    }
+  }
+
+  function syncExecutorMenuRows(root = document) {
+    if (!root || !root.querySelectorAll) return;
+    try {
+      if (activeExecAnchorRow && !activeExecAnchorRow.isConnected) {
+        closeAllExecutorSubmenus();
+      }
+      const orchRows = root.querySelectorAll('[data-testid="model-selector-orchestrator"]');
+      if (orchRows.length === 0) {
+        if (activeExecSubmenuEl) closeAllExecutorSubmenus();
+        return;
+      }
+      for (let i = 0; i < orchRows.length; i++) {
+        syncExecutorRowForOrchestrator(orchRows[i]);
+      }
+    } catch (e) {}
+  }
+
+  let execMenuRafPending = false;
+  function scheduleExecutorMenuSync() {
+    if (execMenuRafPending) return;
+    execMenuRafPending = true;
+    const run = () => {
+      execMenuRafPending = false;
+      syncExecutorMenuRows(document);
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(run);
+    } else {
+      setTimeout(run, 16);
+    }
+  }
+
+  function handleGlobalExecPointerGuard(e) {
+    const target = e.target && e.target.nodeType === 1 ? e.target : null;
+    if (!target) return;
+    if (target.closest('[data-ag-executor-submenu="1"], [data-ag-executor-effort-menu="1"]')) {
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (activeExecSubmenuEl && !target.closest('[data-ag-executor-row="1"]')) {
+      closeAllExecutorSubmenus();
+    }
+  }
+
+  function handleGlobalExecKeydown(e) {
+    if (e.key === 'Escape' && activeExecSubmenuEl) {
+      closeAllExecutorSubmenus();
+    }
+  }
+
+  function ensureExecutorMenuObserverStarted() {
+    if (window.__ag_exec_menu_observer) {
+      try {
+        window.__ag_exec_menu_observer.disconnect();
+      } catch (e) {}
+      window.__ag_exec_menu_observer = null;
+    }
+    if (!document.body || typeof MutationObserver === 'undefined') return;
+    const obs = new MutationObserver((mutations) => {
+      let needsSync = false;
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        if (m.type !== 'childList') continue;
+        if (
+          m.target &&
+          m.target.nodeType === 1 &&
+          m.target.closest &&
+          m.target.closest('[data-ag-executor-submenu="1"], [data-ag-executor-effort-menu="1"], [data-ag-executor-row="1"]')
+        ) {
+          continue;
+        }
+        for (let j = 0; j < m.addedNodes.length; j++) {
+          const n = m.addedNodes[j];
+          if (n.nodeType !== 1) continue;
+          if (n.hasAttribute && (n.hasAttribute('data-ag-executor-row') || n.hasAttribute('data-ag-executor-submenu') || n.hasAttribute('data-ag-executor-effort-menu'))) {
+            continue;
+          }
+          if (
+            (n.matches && n.matches('[data-testid="model-selector-orchestrator"]')) ||
+            (n.querySelector && n.querySelector('[data-testid="model-selector-orchestrator"]'))
+          ) {
+            needsSync = true;
+            break;
+          }
+        }
+        if (needsSync) break;
+        if (activeExecSubmenuEl && m.removedNodes.length > 0 && (!activeExecAnchorRow || !activeExecAnchorRow.isConnected)) {
+          needsSync = true;
+          break;
+        }
+      }
+      if (needsSync) scheduleExecutorMenuSync();
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    window.__ag_exec_menu_observer = obs;
+    syncExecutorMenuRows(document);
+  }
+
+  window.addEventListener('pointerdown', handleGlobalExecPointerGuard, true);
+  window.addEventListener('mousedown', handleGlobalExecPointerGuard, true);
+  window.addEventListener('keydown', handleGlobalExecKeydown, true);
+
+  window.__ag_cleanup_fns.push(() => {
+    try {
+      closeAllExecutorSubmenus();
+      window.removeEventListener('pointerdown', handleGlobalExecPointerGuard, true);
+      window.removeEventListener('mousedown', handleGlobalExecPointerGuard, true);
+      window.removeEventListener('keydown', handleGlobalExecKeydown, true);
+      if (window.__ag_exec_menu_observer) {
+        window.__ag_exec_menu_observer.disconnect();
+        window.__ag_exec_menu_observer = null;
+      }
+      document.querySelectorAll('[data-ag-executor-row="1"]').forEach((el) => el.remove());
+      document.querySelectorAll('[data-ag-executor-submenu="1"], [data-ag-executor-effort-menu="1"]').forEach((el) => el.remove());
+    } catch (e) {}
+  });
+
+  if (document.body) {
+    ensureExecutorMenuObserverStarted();
+  }
+
   let scanBodyFn = null;
   let i18nEngineStarted = false;
   let stopI18nClearDirtyFn = null;
@@ -2493,7 +3563,7 @@
     }
 
     const CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR =
-      'code, pre, kbd, samp, style, script, noscript, [data-effort], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, #ag-live-metrics-pill, #ag-live-metrics-tooltip';
+      'code, pre, kbd, samp, style, script, noscript, [data-effort], [data-ag-executor-row], [data-ag-executor-submenu], [data-ag-executor-effort-menu], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, #ag-live-metrics-pill, #ag-live-metrics-tooltip';
     const TEXT_IMMUTABLE_EXCLUDE_SELECTOR = 'textarea, input, ' + CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR;
 
     const mergedExcludeParts = splitTopLevelSelectors(DEFAULT_EXCLUDE_I18N);
@@ -2651,6 +3721,8 @@
     const RE_USED_LIMIT = /^You have used (some|all|most) of your (weekly|5-hour|five-hour|daily) limit,?\s*it will fully refresh in (.*)\.?$/i;
     const RE_NOT_USED_LIMIT = /^You have not used any of your (weekly|5-hour|five-hour|daily) limit\.?$/i;
     const RE_YOUR_PLAN = /^Your plan:\s*(.+)$/i;
+    const RE_SHORTCUT_CONFLICT_ASSIGNED = /^Conflict:\s*also assigned to\s+(.+)$/i;
+    const RE_SHORTCUT_CONFLICTS_WITH = /^Conflicts with "([^"]+)"(?:\s*\(([^)]+)\))?$/i;
     const RE_SANDBOX_UNAVAILABLE = /^(.+?)\s+needs?\s+the terminal sandbox,\s*which isn't available on this host\.?$/i;
     const RE_ARIA_BRANCH = /^Branch, current:\s*(.*)$/i;
     const RE_ARIA_PROJECT = /^Select project(?:, current)?:\s*(.*)$/i;
@@ -2887,6 +3959,40 @@
       } else if (firstUpper === 'Z') {
         if (RE_ZIPPING_FOLDER.test(trimmed)) {
           return raw.replace(RE_ZIPPING_FOLDER, (_, folder) => '正在打包 ' + folder + '…');
+        }
+      } else if (firstUpper === 'C') {
+        const mAssigned = trimmed.match(RE_SHORTCUT_CONFLICT_ASSIGNED);
+        if (mAssigned) {
+          const translatedTargets = mAssigned[1]
+            .split(/,\s*/)
+            .map((part) => lookupDict(part.trim()) || part.trim())
+            .join('、');
+          return raw.replace(trimmed, () => '冲突：同时绑定到了 ' + translatedTargets);
+        }
+        if (trimmed.startsWith('Conflicts with "')) {
+          const reasonMap = {
+            'press enter to replace': '按 Enter 替换',
+            'managed by application menu': '由应用菜单管理',
+            'reserved for sidebar switching': '保留用于侧边栏切换',
+          };
+          const parts = trimmed.split(/;\s*/);
+          let matchedAny = false;
+          const outParts = parts.map((seg) => {
+            const mSeg = seg.match(RE_SHORTCUT_CONFLICTS_WITH);
+            if (!mSeg) return seg;
+            matchedAny = true;
+            const targets = mSeg[1]
+              .split(/,\s*/)
+              .map((p) => lookupDict(p.trim()) || p.trim())
+              .join('、');
+            const reason = mSeg[2]
+              ? reasonMap[mSeg[2].trim().toLowerCase()] || lookupDict(mSeg[2].trim()) || mSeg[2].trim()
+              : '';
+            return reason ? '与“' + targets + '”冲突（' + reason + '）' : '与“' + targets + '”冲突';
+          });
+          if (matchedAny) {
+            return raw.replace(trimmed, () => outParts.join('；'));
+          }
         }
       } else if (firstUpper === 'Y') {
         const mPlan = trimmed.match(RE_YOUR_PLAN);
@@ -3353,6 +4459,7 @@
       checkRouteAndMountMetrics();
       if (document.body) {
         scanModelTooltipsInTree(document.body);
+        ensureExecutorMenuObserverStarted();
       }
       if (isI18nZh() && document.body) {
         ensureI18nEngineStarted();
@@ -3383,6 +4490,17 @@
     applyIosTint,
     applyI18n: applyI18nEnabled,
     ensureMetricsPill,
+    syncExecutorMenuRows,
+    _executorMenu: {
+      formatExecutorOptionParts,
+      formatExecutorOptionLabel,
+      resolveDefaultExecutorOption,
+      resolveActiveExecutorOption,
+      groupExecutorCandidates,
+      pickEffectiveFamilyEffort,
+      openExecutorSubmenu,
+      closeAllExecutorSubmenus
+    },
     onCleanup(fn) {
       if (typeof fn === 'function') {
         window.__ag_cleanup_fns.push(fn);

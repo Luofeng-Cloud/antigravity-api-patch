@@ -360,6 +360,28 @@ html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) [role="dialog
   background-color: rgba(255, 255, 255, 0.4) !important;
 }
 
+/* 模型选择器独立 Executor 行与二/三级子菜单（对齐原生 aL / SK 视觉与悬停对勾切换） */
+.ag-executor-row[data-ag-open="1"],
+.ag-executor-submenu .ag-executor-item:hover,
+.ag-executor-submenu .ag-executor-item[data-ag-effort-open="1"] {
+  background-color: var(--secondary, rgba(128, 128, 128, 0.14));
+  color: var(--foreground, inherit);
+}
+
+.ag-executor-submenu .ag-executor-family-item[data-selected="true"] .ag-executor-chevron {
+  display: none;
+}
+
+.ag-executor-submenu .ag-executor-family-item[data-selected="true"]:hover .ag-executor-check,
+.ag-executor-submenu .ag-executor-family-item[data-selected="true"][data-ag-effort-open="1"] .ag-executor-check {
+  display: none;
+}
+
+.ag-executor-submenu .ag-executor-family-item[data-selected="true"]:hover .ag-executor-chevron,
+.ag-executor-submenu .ag-executor-family-item[data-selected="true"][data-ag-effort-open="1"] .ag-executor-chevron {
+  display: flex;
+}
+
 /* 隐藏左下角模型选择按钮悬停提示（选择模型 Ctrl+/），不影响其他按钮提示与快捷键 */
 [role="tooltip"].compact-tooltip[data-ag-hide-tooltip="1"],
 [data-base-ui-portal] [role="tooltip"][data-ag-hide-tooltip="1"] {

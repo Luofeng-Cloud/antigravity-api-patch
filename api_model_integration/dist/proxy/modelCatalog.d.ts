@@ -51,10 +51,13 @@ export interface RoleIdentityLike {
 export declare function collectOptedInOrchestratorRoleIds(models: OptedInRoleModelLike[], identities: Map<string, RoleIdentityLike>): OrchestratorRoleIds;
 /**
  * Append opted-in custom catalog IDs to the `orchestrator-model-roles` flag in a
- * Cloud Code `ListExperimentsResponse` without touching any other flag or order.
+ * Cloud Code `ListExperimentsResponse` without touching unrelated flags or order.
  * If upstream omits `orchestrator-model-roles` (falling back to the binary's built-in
  * defaults), synthesize the override flag from `DEFAULT_NATIVE_ORCHESTRATOR_ROLES` plus
  * the opted-in custom IDs so native models remain intact and custom models appear.
+ * Also pins any `use-aicode-mendel: true` flag to `false` while custom roles are active
+ * so `language_server` stays on the proxied `/v1internal:listExperiments` path instead of
+ * switching to direct AICode Mendel fetches that would overwrite the injected role list.
  */
 export declare function mergeOrchestratorModelRoles(upstream: unknown, roles: OrchestratorRoleIds): {
     changed: boolean;

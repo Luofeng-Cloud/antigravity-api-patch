@@ -142,6 +142,13 @@ function install(getLanguageServerPort) {
         win.webContents.on('preload-error', (_event, _preload, error) => {
             console.error('[Model Patch] Preload failed:', error);
         });
+        win.webContents.on('did-finish-load', () => {
+            if (win.isDestroyed() || isVendorAuxWindow(win))
+                return;
+            if (typeof customIpc_1.scheduleStartupOrchestratorRoleSync === 'function') {
+                (0, customIpc_1.scheduleStartupOrchestratorRoleSync)(win.webContents);
+            }
+        });
     });
     electron_1.app.on('will-quit', () => {
         void (0, proxy_1.stopProxy)();

@@ -36,6 +36,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.RENDERER_MODEL_REFRESH_SCRIPT = void 0;
 exports.configureLiveModelRefresh = configureLiveModelRefresh;
 exports.buildRendererRefreshScript = buildRendererRefreshScript;
+exports.scheduleStartupOrchestratorRoleSync = scheduleStartupOrchestratorRoleSync;
 exports.refreshLiveAntigravityModels = refreshLiveAntigravityModels;
 exports.registerCustomModelHandlers = registerCustomModelHandlers;
 /** Hermes-style model configuration IPC channels (status, credentials, discovery, thinking levels, open config). */
@@ -396,6 +397,18 @@ function buildRendererRefreshScript(roleIds) {
               }
               if (found && found.payload && found.payload.case === 'string') {
                 found.payload = { case: 'string', value: mergeRolesJson(found.payload.value) };
+              } else if (!found) {
+                var curActive = window.__agCustomOrchestratorRoles;
+                if (
+                  curActive &&
+                  ((Array.isArray(curActive.orchestrators) && curActive.orchestrators.length > 0) ||
+                    (Array.isArray(curActive.executors) && curActive.executors.length > 0))
+                ) {
+                  exps.push({
+                    keyString: 'orchestrator-model-roles',
+                    payload: { case: 'string', value: mergeRolesJson('') },
+                  });
+                }
               }
             }
           } catch (_e) {}
@@ -518,6 +531,31 @@ async function runRendererRefreshOnTarget(wc, roleIds) {
     finally {
         if (timer)
             clearTimeout(timer);
+    }
+}
+/**
+ * On cold startup / window reload, proactively sync opted-in Orchestrator/Executor
+ * custom role IDs into the Hub renderer once React mounts, so Settings and the model
+ * menu display custom roles immediately even if `language_server` served a cached
+ * Mendel snapshot before the first proxied `/v1internal:listExperiments` round-trip.
+ */
+function scheduleStartupOrchestratorRoleSync(wc) {
+    const lsPort = getRuntimeLsPort();
+    if (!lsPort || !isSameOriginHubWebContents(wc, lsPort))
+        return;
+    const roleIds = resolveCurrentOrchestratorRoleIds();
+    if (!roleIds || (!roleIds.orchestrators.length && !roleIds.executors.length))
+        return;
+    for (const delayMs of [1500, 5000]) {
+        const timer = setTimeout(() => {
+            if (!isSameOriginHubWebContents(wc, getRuntimeLsPort()))
+                return;
+            const latestRoles = resolveCurrentOrchestratorRoleIds();
+            if (!latestRoles || (!latestRoles.orchestrators.length && !latestRoles.executors.length))
+                return;
+            void runRendererRefreshOnTarget(wc, latestRoles);
+        }, delayMs);
+        timer.unref?.();
     }
 }
 async function performLiveModelRefresh(senders) {

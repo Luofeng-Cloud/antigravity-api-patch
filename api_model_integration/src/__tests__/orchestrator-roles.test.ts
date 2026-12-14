@@ -280,6 +280,64 @@ describe('mergeOrchestratorModelRoles', () => {
     });
   });
 
+  it('pins use-aicode-mendel to false (camelCase and snake_case) so LS stays on proxied listExperiments', () => {
+    const roles = { orchestrators: [], executors: ['custom-mimo'] };
+
+    // Case 1: upstream omits orchestrator-model-roles but enables use-aicode-mendel
+    const synth = mergeOrchestratorModelRoles(
+      { flags: [{ name: 'use-aicode-mendel', boolValue: true }, { name: 'other', boolValue: true }] },
+      roles,
+    );
+    expect(synth.changed).toBe(true);
+    const synthFlags = (synth.payload as { flags: Record<string, unknown>[] }).flags;
+    expect(synthFlags[0]).toEqual({ name: 'use-aicode-mendel', boolValue: false });
+    expect(synthFlags[1]).toEqual({ name: 'other', boolValue: true });
+    expect(synthFlags[2].name).toBe('orchestrator-model-roles');
+
+    // Case 2: upstream includes orchestrator-model-roles + snake_case use-aicode-mendel: true
+    const existing = mergeOrchestratorModelRoles(
+      {
+        flags: [
+          { name: 'use-aicode-mendel', bool_value: true },
+          {
+            name: 'orchestrator-model-roles',
+            string_value: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: ['gemini-4-hydrogen'] }),
+          },
+        ],
+      },
+      roles,
+    );
+    expect(existing.changed).toBe(true);
+    const existingFlags = (existing.payload as { flags: Record<string, unknown>[] }).flags;
+    expect(existingFlags[0]).toEqual({ name: 'use-aicode-mendel', bool_value: false });
+    expect(JSON.parse(existingFlags[1].string_value as string).executors).toEqual([
+      'gemini-4-hydrogen',
+      'custom-mimo',
+    ]);
+
+    // Case 3: role IDs already present, but use-aicode-mendel flipped to true -> still pins to false
+    const alreadyMerged = mergeOrchestratorModelRoles(
+      {
+        flags: [
+          { name: 'use-aicode-mendel', boolValue: true },
+          {
+            name: 'orchestrator-model-roles',
+            stringValue: JSON.stringify({
+              orchestrators: ['gemini-4-neon'],
+              executors: ['gemini-4-hydrogen', 'custom-mimo'],
+            }),
+          },
+        ],
+      },
+      roles,
+    );
+    expect(alreadyMerged.changed).toBe(true);
+    expect((alreadyMerged.payload as { flags: Record<string, unknown>[] }).flags[0]).toEqual({
+      name: 'use-aicode-mendel',
+      boolValue: false,
+    });
+  });
+
   it('leaves response unchanged when flag is malformed or response has unexpected shape', () => {
     const roles = { orchestrators: ['custom-a'], executors: ['custom-b'] };
     const cases: unknown[] = [

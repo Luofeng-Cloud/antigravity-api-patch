@@ -24,6 +24,13 @@ export declare function configureLiveModelRefresh(runtime: LiveModelRefreshRunti
 export declare function buildRendererRefreshScript(roleIds?: OrchestratorRoleIds): string;
 export declare const RENDERER_MODEL_REFRESH_SCRIPT: string;
 /**
+ * On cold startup / window reload, proactively sync opted-in Orchestrator/Executor
+ * custom role IDs into the Hub renderer once React mounts, so Settings and the model
+ * menu display custom roles immediately even if `language_server` served a cached
+ * Mendel snapshot before the first proxied `/v1internal:listExperiments` round-trip.
+ */
+export declare function scheduleStartupOrchestratorRoleSync(wc: HubWebContentsLike): void;
+/**
  * Force-refresh Language Server's model catalog and push updated UserStatus into the
  * Antigravity Hub React/Redux store. Concurrent edits coalesce via single-flight + trailing rerun
  * so rapid checkbox toggling never races or drops the final state.

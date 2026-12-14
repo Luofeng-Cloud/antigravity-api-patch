@@ -145,10 +145,13 @@ function collectOptedInOrchestratorRoleIds(models, identities) {
 }
 /**
  * Append opted-in custom catalog IDs to the `orchestrator-model-roles` flag in a
- * Cloud Code `ListExperimentsResponse` without touching any other flag or order.
+ * Cloud Code `ListExperimentsResponse` without touching unrelated flags or order.
  * If upstream omits `orchestrator-model-roles` (falling back to the binary's built-in
  * defaults), synthesize the override flag from `DEFAULT_NATIVE_ORCHESTRATOR_ROLES` plus
  * the opted-in custom IDs so native models remain intact and custom models appear.
+ * Also pins any `use-aicode-mendel: true` flag to `false` while custom roles are active
+ * so `language_server` stays on the proxied `/v1internal:listExperiments` path instead of
+ * switching to direct AICode Mendel fetches that would overwrite the injected role list.
  */
 function mergeOrchestratorModelRoles(upstream, roles) {
     if (!roles.orchestrators.length && !roles.executors.length)
@@ -159,6 +162,26 @@ function mergeOrchestratorModelRoles(upstream, roles) {
     const root = upstream;
     if (!Array.isArray(root.flags))
         return { changed: false, payload: upstream };
+    const pinAiCodeMendelOff = (flags) => {
+        let pinned = false;
+        const nextFlags = flags.map((entry) => {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+                return entry;
+            const flagObj = entry;
+            if (flagObj.name !== 'use-aicode-mendel')
+                return entry;
+            if (flagObj.boolValue === true) {
+                pinned = true;
+                return { ...flagObj, boolValue: false };
+            }
+            if (flagObj.bool_value === true) {
+                pinned = true;
+                return { ...flagObj, bool_value: false };
+            }
+            return entry;
+        });
+        return { nextFlags, pinned };
+    };
     const appendUnique = (existing, additions) => {
         const seen = new Set(existing);
         const next = [...existing];
@@ -179,8 +202,10 @@ function mergeOrchestratorModelRoles(upstream, roles) {
     if (flagIndex < 0) {
         const orchestrators = appendUnique(exports.DEFAULT_NATIVE_ORCHESTRATOR_ROLES.orchestrators, roles.orchestrators);
         const executors = appendUnique(exports.DEFAULT_NATIVE_ORCHESTRATOR_ROLES.executors, roles.executors);
-        if (!orchestrators.added && !executors.added)
-            return { changed: false, payload: upstream };
+        const { nextFlags, pinned } = pinAiCodeMendelOff(root.flags);
+        if (!orchestrators.added && !executors.added) {
+            return pinned ? { changed: true, payload: { ...root, flags: nextFlags } } : { changed: false, payload: upstream };
+        }
         const usesSnakeCase = root.flags.some((entry) => Boolean(entry) &&
             typeof entry === 'object' &&
             !Array.isArray(entry) &&
@@ -200,7 +225,7 @@ function mergeOrchestratorModelRoles(upstream, roles) {
             changed: true,
             payload: {
                 ...root,
-                flags: [...root.flags, synthesizedFlag],
+                flags: [...nextFlags, synthesizedFlag],
             },
         };
     }
@@ -228,21 +253,24 @@ function mergeOrchestratorModelRoles(upstream, roles) {
     }
     const orchestrators = appendUnique(roleMap.orchestrators, roles.orchestrators);
     const executors = appendUnique(roleMap.executors, roles.executors);
-    if (!orchestrators.added && !executors.added)
+    const { nextFlags, pinned } = pinAiCodeMendelOff(root.flags);
+    if (!orchestrators.added && !executors.added && !pinned)
         return { changed: false, payload: upstream };
-    const updatedFlag = {
-        ...flag,
-        [valueKey]: JSON.stringify({
-            ...roleMap,
-            orchestrators: orchestrators.next,
-            executors: executors.next,
-        }),
-    };
+    const updatedFlag = orchestrators.added || executors.added
+        ? {
+            ...flag,
+            [valueKey]: JSON.stringify({
+                ...roleMap,
+                orchestrators: orchestrators.next,
+                executors: executors.next,
+            }),
+        }
+        : flag;
     return {
         changed: true,
         payload: {
             ...root,
-            flags: root.flags.map((entry, index) => (index === flagIndex ? updatedFlag : entry)),
+            flags: nextFlags.map((entry, index) => (index === flagIndex ? updatedFlag : entry)),
         },
     };
 }

@@ -18,6 +18,7 @@ async function fixture(
   const events = new Map<string, (...args: unknown[]) => void>();
   let intercept: (details: { url: string }, callback: ReturnType<typeof vi.fn>) => void;
   const register = vi.fn();
+  const scheduleStartupOrchestratorRoleSync = vi.fn();
   const installBrowserTranslate = vi.fn();
   const stop = vi.fn().mockResolvedValue(undefined);
   const setLanguageServerPortResolver = vi.fn();
@@ -34,7 +35,7 @@ async function fixture(
       dialog: { showErrorBox },
     },
     './browserTranslate': { installBrowserTranslate },
-    './customIpc': { registerCustomModelHandlers: register },
+    './customIpc': { registerCustomModelHandlers: register, scheduleStartupOrchestratorRoleSync },
     './proxy': { getProxyPort: () => proxyPort, stopProxy: stop, setLanguageServerPortResolver },
   };
   runInNewContext(compiled, { exports: exported, require: (name) => dependencies[name], URL, console });
@@ -44,6 +45,7 @@ async function fixture(
   return {
     events,
     register,
+    scheduleStartupOrchestratorRoleSync,
     installBrowserTranslate,
     stop,
     setLanguageServerPortResolver,
@@ -164,5 +166,22 @@ describe('additive desktop integration', () => {
     expect(hasSwitch).toHaveBeenCalledTimes(1);
     expect(hasSwitch).toHaveBeenCalledWith('remote-debugging-port');
     expect(appendSwitch).not.toHaveBeenCalled();
+  });
+
+  it('triggers startup orchestrator role sync on did-finish-load for live Hub windows only', async () => {
+    const f = await fixture();
+    const hubEvents = new Map<string, (...args: unknown[]) => void>();
+    const hubWc = { on: (name: string, cb: (...args: unknown[]) => void) => hubEvents.set(name, cb) };
+    f.events.get('browser-window-created')!({}, { isDestroyed: () => false, webContents: hubWc });
+
+    hubEvents.get('did-finish-load')!();
+    expect(f.scheduleStartupOrchestratorRoleSync).toHaveBeenCalledTimes(1);
+    expect(f.scheduleStartupOrchestratorRoleSync).toHaveBeenCalledWith(hubWc);
+
+    const destroyedEvents = new Map<string, (...args: unknown[]) => void>();
+    const destroyedWc = { on: (name: string, cb: (...args: unknown[]) => void) => destroyedEvents.set(name, cb) };
+    f.events.get('browser-window-created')!({}, { isDestroyed: () => true, webContents: destroyedWc });
+    destroyedEvents.get('did-finish-load')!();
+    expect(f.scheduleStartupOrchestratorRoleSync).toHaveBeenCalledTimes(1);
   });
 });
