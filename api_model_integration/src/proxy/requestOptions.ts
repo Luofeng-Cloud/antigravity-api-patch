@@ -117,6 +117,9 @@ function applyCompactionEffort(
       result.reasoning =
         effort === 'none' ? { ...reasoning, effort: 'none', enabled: false } : { ...reasoning, effort, enabled: true };
     else result.reasoning_effort = effort;
+  } else if (format === 'responses') {
+    result.reasoning = { ...reasoning, effort };
+    if (effort !== 'none') delete result.temperature;
   } else if (format === 'anthropic') {
     if (effort === 'none') result.thinking = { type: 'disabled' };
     else {
@@ -288,6 +291,14 @@ function stripReasoningFields(result: Record<string, unknown>, format: ApiFormat
     return;
   }
 
+  if (format === 'responses') {
+    delete result.reasoning_effort;
+    delete result.reasoning_split;
+    delete result.thinking;
+    delete result.reasoning;
+    return;
+  }
+
   delete result.reasoning_effort;
   delete result.reasoning_split;
   delete result.thinking;
@@ -311,7 +322,16 @@ export function applyRequestOptionsWithRouting(
 ): RequestOptionsRoutingResult {
   const effectiveCompaction = compactionEffort || undefined;
   const result = { ...payload };
-  const reserved = new Set(['model', 'messages', 'contents', 'system', 'systemInstruction', 'tools', 'stream']);
+  const reserved = new Set([
+    'model',
+    'messages',
+    'contents',
+    'system',
+    'systemInstruction',
+    'tools',
+    'stream',
+    ...(format === 'responses' ? ['input', 'instructions'] : []),
+  ]);
   for (const [key, value] of Object.entries(model.extraBody || {})) {
     if (reserved.has(key)) throw new Error(`extraBody cannot override ${key}`);
     result[key] = value;
@@ -410,6 +430,51 @@ export function applyRequestOptionsWithRouting(
       }
     }
     result.generationConfig = generation;
+  } else if (format === 'responses') {
+    result.stream = stream;
+    if (model.maxOutputTokens !== undefined) {
+      result.max_output_tokens = model.maxOutputTokens;
+    }
+    const externalName = (model.externalModelName || model.name || '').replace(/^models\//, '');
+
+    if (effectiveCompaction === undefined && overrideEffort === null) {
+      stripReasoningFields(result, 'responses');
+      if (model.reasoningEffort) {
+        effortResolution = {
+          requested: model.reasoningEffort,
+          stripped: true,
+          redirected: true,
+          source: 'runtime',
+          wireMode: 'reasoning_effort',
+          reason: '接口不支持思考强度参数，已自动剥离',
+        };
+      }
+      return { payload: result, ...(effortResolution ? { effortResolution } : {}) };
+    }
+
+    if (effectiveCompaction === undefined && targetEffort !== undefined) {
+      effortResolution = resolveEffectiveEffort(
+        model.provider,
+        externalName,
+        model.apiUrl,
+        targetEffort,
+        'openai',
+        overrideEffort !== undefined,
+        model.supportedEfforts,
+      );
+      const wireEff = effortResolution.effective ?? targetEffort;
+      if (effortResolution.stripped) {
+        stripReasoningFields(result, 'responses');
+      } else {
+        const existingReasoning =
+          result.reasoning && typeof result.reasoning === 'object' && !Array.isArray(result.reasoning)
+            ? { ...(result.reasoning as Record<string, unknown>) }
+            : {};
+        delete result.reasoning_effort;
+        result.reasoning = { ...existingReasoning, effort: wireEff };
+        if (wireEff !== 'none') delete result.temperature;
+      }
+    }
   } else {
     result.stream = stream;
     if (model.maxOutputTokens !== undefined) {

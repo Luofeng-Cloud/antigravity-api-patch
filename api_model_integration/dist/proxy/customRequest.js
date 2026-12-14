@@ -37,6 +37,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.StreamUsageTracker = void 0;
+exports.clearCompatibilityCache = clearCompatibilityCache;
 exports.getProxyMetrics = getProxyMetrics;
 exports.stopCustomRequests = stopCustomRequests;
 exports.summarizeUpstreamErrorForLog = summarizeUpstreamErrorForLog;
@@ -69,6 +70,29 @@ const subagentRouting_1 = require("./subagentRouting");
 const subagentModels_1 = require("./subagentModels");
 const reasoningReplay_1 = require("./reasoningReplay");
 const circuits = new circuitBreaker_1.CircuitBreaker();
+const MAX_COMPAT_CACHE_ENTRIES = 512;
+const endpointCompatCache = new Map();
+function getEndpointCompatFlags(key) {
+    const existing = endpointCompatCache.get(key);
+    if (existing)
+        return existing;
+    return {};
+}
+function updateEndpointCompatFlags(key, patch) {
+    const next = { ...getEndpointCompatFlags(key), ...patch };
+    endpointCompatCache.delete(key);
+    while (endpointCompatCache.size >= MAX_COMPAT_CACHE_ENTRIES) {
+        const oldest = endpointCompatCache.keys().next().value;
+        if (oldest === undefined)
+            break;
+        endpointCompatCache.delete(oldest);
+    }
+    endpointCompatCache.set(key, next);
+    return next;
+}
+function clearCompatibilityCache() {
+    endpointCompatCache.clear();
+}
 const controllers = new Set();
 const counts = {
     requests: 0,
@@ -89,6 +113,7 @@ function stopCustomRequests() {
     for (const controller of controllers)
         controller.abort();
     reasoningReplay_1.reasoningReplayCache.clear();
+    endpointCompatCache.clear();
 }
 class StreamReasoningRetryError extends Error {
     constructor() {
@@ -328,7 +353,8 @@ class StreamUsageTracker {
             const p = nonNegativeFinite(u.prompt_tokens);
             const c = nonNegativeFinite(u.completion_tokens);
             const t = nonNegativeFinite(u.total_tokens);
-            const cached = nonNegativeFinite(asRecord(u.prompt_tokens_details)?.cached_tokens);
+            const cached = nonNegativeFinite(asRecord(u.prompt_tokens_details)?.cached_tokens) ??
+                nonNegativeFinite(u.prompt_cache_hit_tokens);
             if (p === undefined && c === undefined && t === undefined && cached === undefined)
                 return false;
             this.hasData = true;
@@ -342,6 +368,32 @@ class StreamUsageTracker {
             if (t !== undefined)
                 this.total = t;
             else if (p !== undefined || c !== undefined)
+                this.total = (this.prompt ?? 0) + (this.candidates ?? 0);
+            return true;
+        }
+        if (format === 'responses') {
+            const response = asRecord(chunk.response);
+            const u = asRecord(response?.usage) ?? asRecord(chunk.usage);
+            if (!u)
+                return false;
+            const input = nonNegativeFinite(u.input_tokens);
+            const output = nonNegativeFinite(u.output_tokens);
+            const total = nonNegativeFinite(u.total_tokens);
+            const cached = nonNegativeFinite(asRecord(u.input_tokens_details)?.cached_tokens);
+            if (input === undefined && output === undefined && total === undefined && cached === undefined) {
+                return false;
+            }
+            this.hasData = true;
+            this.format = 'openai';
+            if (input !== undefined)
+                this.prompt = input;
+            if (output !== undefined)
+                this.candidates = output;
+            if (cached !== undefined)
+                this.cached = cached;
+            if (total !== undefined)
+                this.total = total;
+            else if (input !== undefined || output !== undefined)
                 this.total = (this.prompt ?? 0) + (this.candidates ?? 0);
             return true;
         }
@@ -484,6 +536,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
     // One-shot recovery: once an Anthropic-compatible gateway rejects prompt
     // caching breakpoints (`cache_control` / array `system`), strip them for retries.
     let disableAnthropicCacheControl = false;
+    // Request-local flags combined with process-level per-(format, url, model) compatibility cache.
+    let disableOpenAIStreamOptions = false;
+    let disablePromptCacheKey = false;
+    let disableUnsupportedTemperature = false;
     const diagnostic = (0, diagnostics_1.beginDiagnosticRequest)({
         model: primary.name,
         provider: primary.provider,
@@ -570,6 +626,11 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     diagnostic.resetUsage();
                     const format = (0, providerRegistry_1.resolveApiFormat)(model.provider, model.apiFormat, model.apiUrl);
                     const externalName = model.externalModelName || model.name.replace(/^models\//, '');
+                    const compatKey = JSON.stringify([format, model.apiUrl, externalName]);
+                    const cachedCompat = getEndpointCompatFlags(compatKey);
+                    const effectiveDisableStreamOptions = disableOpenAIStreamOptions || Boolean(cachedCompat.disableStreamOptions);
+                    const effectiveDisablePromptCacheKey = disablePromptCacheKey || Boolean(cachedCompat.disablePromptCacheKey);
+                    const effectiveDisableTemperature = disableUnsupportedTemperature || Boolean(cachedCompat.disableTemperature);
                     let payload;
                     let lastEffortResolution;
                     let url;
@@ -586,6 +647,29 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         const body = (0, requestOptions_1.trimContext)(guardedBody, model.contextWindow, outputBudget);
                         const applied = (0, requestOptions_1.applyRequestOptionsWithRouting)(registry.translateRequest(model.provider, body, externalName, format, stateKey, model.apiUrl), model, format, isStream, compactionEffort, reasoningOverride);
                         payload = applied.payload;
+                        const bodyRecord = originalBody;
+                        const labelsRecord = asRecord(bodyRecord.labels);
+                        const conversationIdentity = labelsRecord?.cascade_id ?? bodyRecord.conversationId ?? bodyRecord.sessionId;
+                        if (format === 'responses') {
+                            if (!effectiveDisablePromptCacheKey && payload.prompt_cache_key === undefined) {
+                                const cacheSeed = conversationIdentity
+                                    ? String(conversationIdentity)
+                                    : (0, crypto_1.createHash)('sha256')
+                                        .update(JSON.stringify({ instructions: payload.instructions, tools: payload.tools }))
+                                        .digest('hex');
+                                payload.prompt_cache_key = (0, crypto_1.createHash)('sha256')
+                                    .update(`antigravity-responses:${model.name}:${cacheSeed}`)
+                                    .digest('hex')
+                                    .slice(0, 64);
+                            }
+                        }
+                        else if (format === 'openai') {
+                            // Do not globally inject prompt_cache_key on OpenAI Chat Completions because many
+                            // OpenAI-compatible gateways reject unknown top-level fields with HTTP 400.
+                            if (isStream && !effectiveDisableStreamOptions && payload.stream_options === undefined) {
+                                payload.stream_options = { include_usage: true };
+                            }
+                        }
                         lastEffortResolution = applied.effortResolution;
                         const target = model.rawUrl
                             ? model.apiUrl
@@ -598,7 +682,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             ...registry.getProviderHeaders(model.provider, model.apiKey, format, model.apiUrl),
                         };
                         if (model.gateway) {
-                            const identity = originalBody.conversationId || originalBody.sessionId;
+                            const identity = conversationIdentity;
                             if (typeof identity === 'string' && identity.trim()) {
                                 headers['x-antigravity-conversation-id'] = (0, crypto_1.createHash)('sha256').update(identity).digest('hex');
                             }
@@ -620,6 +704,14 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         (0, google_1.forceThoughtSignatureSentinel)(payload);
                     if (disableAnthropicCacheControl && format === 'anthropic')
                         (0, anthropic_1.stripAnthropicCacheControl)(payload);
+                    if (effectiveDisableStreamOptions && format === 'openai')
+                        delete payload.stream_options;
+                    if (effectiveDisablePromptCacheKey && (format === 'responses' || format === 'openai')) {
+                        delete payload.prompt_cache_key;
+                    }
+                    if (effectiveDisableTemperature && (format === 'openai' || format === 'responses')) {
+                        delete payload.temperature;
+                    }
                     const evaluateReasoningDowngrade = (errorStatus, errorBody, sourceLabel) => {
                         if ((errorStatus !== 400 && errorStatus !== 422) || compactionEffort !== undefined)
                             return false;
@@ -758,11 +850,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 counts.signatureSentinelRetries += 1;
                                 electron_log_1.default.warn(`[Proxy] Upstream rejected replayed thought signatures for custom model ${model.name}; retrying once with the skip sentinel`);
                                 upstreamRes.destroy();
-                                return {
-                                    retrySignature: true,
-                                    retryReasoning: false,
-                                    retryCacheControl: false,
-                                };
+                                return { retry: true };
                             }
                             if ((statusCode === 400 || statusCode === 422) &&
                                 !disableAnthropicCacheControl &&
@@ -772,19 +860,48 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 disableAnthropicCacheControl = true;
                                 electron_log_1.default.warn(`[Proxy] Upstream rejected Anthropic cache_control for custom model ${model.name}; retrying once without prompt caching breakpoints`);
                                 upstreamRes.destroy();
-                                return {
-                                    retrySignature: false,
-                                    retryReasoning: false,
-                                    retryCacheControl: true,
-                                };
+                                return { retry: true };
+                            }
+                            if ((statusCode === 400 || statusCode === 422) &&
+                                !disableOpenAIStreamOptions &&
+                                format === 'openai' &&
+                                reqPayload.stream_options !== undefined &&
+                                /stream_options|include_usage/i.test(errorBody)) {
+                                disableOpenAIStreamOptions = true;
+                                updateEndpointCompatFlags(compatKey, { disableStreamOptions: true });
+                                delete reqPayload.stream_options;
+                                electron_log_1.default.warn(`[Proxy] Upstream rejected stream_options for custom model ${model.name}; caching compatibility fallback and retrying without include_usage`);
+                                upstreamRes.destroy();
+                                return { retry: true };
+                            }
+                            if ((statusCode === 400 || statusCode === 422) &&
+                                !disablePromptCacheKey &&
+                                (format === 'responses' || format === 'openai') &&
+                                reqPayload.prompt_cache_key !== undefined &&
+                                /prompt_cache_key/i.test(errorBody)) {
+                                disablePromptCacheKey = true;
+                                updateEndpointCompatFlags(compatKey, { disablePromptCacheKey: true });
+                                delete reqPayload.prompt_cache_key;
+                                electron_log_1.default.warn(`[Proxy] Upstream rejected prompt_cache_key for custom model ${model.name}; caching compatibility fallback and retrying without it`);
+                                upstreamRes.destroy();
+                                return { retry: true };
+                            }
+                            if ((statusCode === 400 || statusCode === 422) &&
+                                !disableUnsupportedTemperature &&
+                                (format === 'openai' || format === 'responses') &&
+                                reqPayload.temperature !== undefined &&
+                                /\btemperature\b/i.test(errorBody) &&
+                                /unsupported|not\s+supported|unknown|unrecognized|extra|disallowed|must\s+be|invalid|cannot\s+be\s+used|not\s+allowed|only\s+1/i.test(errorBody)) {
+                                disableUnsupportedTemperature = true;
+                                updateEndpointCompatFlags(compatKey, { disableTemperature: true });
+                                delete reqPayload.temperature;
+                                electron_log_1.default.warn(`[Proxy] Upstream rejected temperature for custom model ${model.name}; caching compatibility fallback and retrying without temperature`);
+                                upstreamRes.destroy();
+                                return { retry: true };
                             }
                             if (evaluateReasoningDowngrade(statusCode, errorBody, 'http')) {
                                 upstreamRes.destroy();
-                                return {
-                                    retrySignature: false,
-                                    retryReasoning: true,
-                                    retryCacheControl: false,
-                                };
+                                return { retry: true };
                             }
                             try {
                                 const enableDump = process.env.ANTIGRAVITY_DEBUG_400_DUMP === '1' &&
@@ -816,14 +933,12 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             totalTimer = undefined;
                         }
                         return {
-                            retrySignature: false,
-                            retryReasoning: false,
-                            retryCacheControl: false,
+                            retry: false,
                             upstream: upstreamRes,
                         };
                     };
                     const firstResult = await sendUpstreamRequest(payload, attempt > 0);
-                    if (firstResult.retrySignature || firstResult.retryReasoning || firstResult.retryCacheControl) {
+                    if (firstResult.retry) {
                         attempt -= 1;
                         continue;
                     }
@@ -949,22 +1064,29 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                     chunk.type) {
                                     flushPendingTerminal();
                                 }
+                                const chunkDelta = asRecord(chunk.delta);
                                 if (delta?.content ||
                                     delta?.reasoning_content ||
                                     delta?.reasoning ||
                                     delta?.tool_calls?.length ||
                                     chunk.content_block?.type === 'tool_use' ||
-                                    chunk.delta?.text ||
-                                    chunk.delta?.thinking ||
-                                    chunk.delta?.partial_json ||
+                                    chunkDelta?.text ||
+                                    chunkDelta?.thinking ||
+                                    chunkDelta?.partial_json ||
+                                    (format === 'responses' &&
+                                        ((typeof chunk.delta === 'string' && chunk.delta.length > 0) ||
+                                            chunk.type === 'response.output_item.added' ||
+                                            chunk.type === 'response.output_item.done')) ||
                                     chunk.candidates?.[0]?.content?.parts?.length)
                                     upstreamOutput = true;
                                 if (chunk.type === 'message_stop' ||
                                     chunk.choices?.[0]?.finish_reason ||
                                     chunk.candidates?.[0]?.finishReason)
                                     terminal = true;
-                                if ((chunk.type === 'message_delta' && chunk.delta?.stop_reason === 'tool_use') ||
-                                    chunk.choices?.[0]?.finish_reason) {
+                                if ((chunk.type === 'message_delta' && chunkDelta?.stop_reason === 'tool_use') ||
+                                    chunk.choices?.[0]?.finish_reason ||
+                                    (format === 'responses' &&
+                                        (chunk.type === 'response.completed' || chunk.type === 'response.incomplete'))) {
                                     const pending = shared_1.activeStreamContexts.get(stateKey)?.toolCalls || {};
                                     const completed = new Map(Object.entries(pending).map(([index, tool]) => [index, tool.arguments]));
                                     if (format === 'openai' && Array.isArray(delta?.tool_calls)) {
@@ -973,18 +1095,38 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                             completed.set(index, (completed.get(index) || '') + (tool.function?.arguments || ''));
                                         }
                                     }
+                                    if (format === 'responses' && Array.isArray(chunk.response?.output)) {
+                                        const seenCallIds = new Set(Object.values(pending).map((tool) => tool.id).filter(Boolean));
+                                        chunk.response.output.forEach((item, idx) => {
+                                            if (item?.type !== 'function_call')
+                                                return;
+                                            const callId = item.call_id || item.id || '';
+                                            if (callId ? seenCallIds.has(callId) : completed.has(String(idx)))
+                                                return;
+                                            if (typeof item.arguments === 'string')
+                                                completed.set(`resp:${idx}`, item.arguments);
+                                        });
+                                    }
                                     for (const args of completed.values())
                                         validateToolArguments(args);
                                 }
-                                const mapped = registry.translateStreamChunk(model.provider, chunk, stateKey, format, stateKey, toolSchemas, artifactContext, model.apiUrl);
+                                let mapped;
+                                try {
+                                    mapped = registry.translateStreamChunk(model.provider, chunk, stateKey, format, stateKey, toolSchemas, artifactContext, model.apiUrl);
+                                }
+                                catch (translateErr) {
+                                    throw new UpstreamError(translateErr?.message || 'Upstream reported a stream error.', 502, false, 0, false);
+                                }
                                 if (mapped) {
-                                    if (format === 'openai')
+                                    if (format === 'openai' || format === 'responses')
                                         observeCandidate(mapped);
                                     if (mapped.content?.parts?.length)
                                         emitted = true;
                                     const terminalCandidate = Boolean(mapped.finishReason && mapped.finishReason !== 'OTHER');
                                     if (terminalCandidate)
                                         finalReason = true;
+                                    if (terminalCandidate && format === 'responses')
+                                        terminal = true;
                                     const chunkUsage = format === 'google'
                                         ? chunk.usageMetadata && typeof chunk.usageMetadata === 'object'
                                             ? chunk.usageMetadata
@@ -1034,7 +1176,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 signal.removeEventListener('abort', abort);
                                 const hopPayload = { ...payload, continuationToken: nextContinuationToken };
                                 const hopResult = await sendUpstreamRequest(hopPayload, false, true);
-                                if (hopResult.retrySignature || hopResult.retryReasoning || !hopResult.upstream) {
+                                if (hopResult.retry || !hopResult.upstream) {
                                     throw new UpstreamError('Long-decode continuation hop failed.');
                                 }
                                 currentUpstream = hopResult.upstream;
@@ -1094,7 +1236,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 }
                                 signal.removeEventListener('abort', abort);
                                 const hopResult = await sendUpstreamRequest({ ...payload, continuationToken: token }, false, true);
-                                if (hopResult.retrySignature || hopResult.retryReasoning || !hopResult.upstream)
+                                if (hopResult.retry || !hopResult.upstream)
                                     break;
                                 const nextParsed = await readJsonBody(hopResult.upstream);
                                 hops.push(nextParsed);
@@ -1113,19 +1255,29 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         }
                         diagnostic.observe(parsed, format);
                         if ((format === 'openai' && !parsed.choices?.[0]?.message) ||
-                            (format === 'anthropic' && !Array.isArray(parsed.content)))
+                            (format === 'anthropic' && !Array.isArray(parsed.content)) ||
+                            (format === 'responses' && !Array.isArray(parsed.output)))
                             throw new UpstreamError('Upstream returned an invalid completion.');
                         if (parsed.choices?.[0]?.message?.tool_calls?.length) {
                             upstreamOutput = true;
                             for (const tool of parsed.choices[0].message.tool_calls)
                                 validateToolArguments(tool.function?.arguments);
                         }
+                        if (format === 'responses' && Array.isArray(parsed.output)) {
+                            for (const item of parsed.output) {
+                                if (item?.type === 'function_call') {
+                                    upstreamOutput = true;
+                                    validateToolArguments(item.arguments);
+                                }
+                            }
+                        }
                         const mapped = registry.translateResponse(model.provider, parsed, stateKey, format, toolSchemas, artifactContext, model.apiUrl);
                         if (!mapped?.candidates?.length)
                             throw new UpstreamError('Upstream returned no candidates.');
-                        if (format === 'openai')
+                        if (format === 'openai' || format === 'responses') {
                             for (const candidate of mapped.candidates)
                                 observeCandidate(candidate);
+                        }
                         if (kind === 'generation-test' &&
                             !mapped.candidates.some((candidate) => {
                                 const content = candidate
@@ -1137,7 +1289,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         }
                         const parsedUsage = format === 'google' && parsed.usageMetadata && typeof parsed.usageMetadata === 'object'
                             ? parsed.usageMetadata
-                            : (format === 'openai' || format === 'anthropic') && parsed.usage && typeof parsed.usage === 'object'
+                            : (format === 'openai' || format === 'anthropic' || format === 'responses') &&
+                                parsed.usage &&
+                                typeof parsed.usage === 'object'
                                 ? (() => {
                                     const tracker = new StreamUsageTracker();
                                     tracker.observe({ usage: parsed.usage }, format);

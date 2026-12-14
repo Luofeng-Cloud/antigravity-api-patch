@@ -63,6 +63,7 @@ export declare function translateToolCallToNative(name: string, args: ToolCallAr
  * Formats native file tool outputs (JSON/Array) back into standard textual command-line outputs.
  */
 export declare function formatTranslatedResponse(translatedInfo: TranslatedCallInfo, responseData: unknown): string;
+export declare function stableSerialize(value: unknown, depth?: number): string;
 /**
  * Derive a deterministic, prompt-cache-safe tool call ID for historical
  * Gemini functionCall parts that omit `id` (e.g. replayed from built-in models).

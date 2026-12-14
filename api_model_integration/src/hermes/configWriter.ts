@@ -30,6 +30,7 @@ import { normalizeGeminiBaseUrl } from './geminiNativeAdapter';
 import { getEnvPreferDotEnv, hasUsableSecret, loadHermesDotEnv } from './dotenv';
 import { parseYaml } from './yamlParser';
 import { loadHermesModels, parseThinkingLevels, stripTrailingThinkingSuffix } from './configLoader';
+import type { NativeModelRole } from '../proxy/modelCatalog';
 import { lookupCachedSupportedEfforts, readDiscoveryCache, type DiscoveredModel } from './modelDiscovery';
 import {
   configureReasoningPolicyStorage,
@@ -53,6 +54,7 @@ export interface SelectedModelState {
   thinkingLevels: ThinkingLevelKey[];
   fixedEffort?: ThinkingLevelKey;
   variantCount: number;
+  nativeRoles?: NativeModelRole[];
   effortRoutes?: Record<ThinkingLevelKey, EffortRoutePreview>;
 }
 
@@ -581,6 +583,10 @@ function summarizeSelectedModel(
   const normalizedBaseUrl =
     format === 'google' ? normalizeGeminiBaseUrl(baseUrl) : (baseUrl || '').trim().replace(/\/+$/, '');
   const discoveredEfforts = lookupCachedSupportedEfforts(dataDirectory, normalizedBaseUrl, externalModelName);
+  const hasMetaNativeRoles = meta.native_roles !== undefined || meta.nativeRoles !== undefined;
+  const nativeRoles = normalizeNativeRoles(
+    hasMetaNativeRoles ? (meta.native_roles ?? meta.nativeRoles) : (entry.native_roles ?? entry.nativeRoles),
+  );
 
   return {
     modelKey,
@@ -600,6 +606,7 @@ function summarizeSelectedModel(
     thinkingLevels,
     ...(fixedEffort ? { fixedEffort } : {}),
     variantCount,
+    ...(nativeRoles.length > 0 ? { nativeRoles } : {}),
     effortRoutes: getProviderEffortRouteMap(providerId, externalModelName, normalizedBaseUrl, format, discoveredEfforts),
   };
 }
@@ -940,7 +947,11 @@ export function saveProviderCredentials(dataDirectory: string, input: SaveCreden
     entry.name = input.displayName.trim();
   }
   if (input.apiMode) {
-    entry.api_mode = input.apiMode;
+    const normalizedMode = canonicalApiMode(input.apiMode);
+    if (!normalizedMode) {
+      throw new Error(`不支持的接口协议模式：${input.apiMode}`);
+    }
+    entry.api_mode = normalizedMode;
   }
 
   if (input.baseUrl !== undefined) {
@@ -1034,12 +1045,27 @@ export function saveCustomProvider(dataDirectory: string, input: SaveCustomProvi
     const builtInCollision =
       Boolean(asRecord(doc.providers)?.[name]) || HERMES_PROVIDERS.some((p) => p.id !== 'custom' && p.id === name);
     if (builtInCollision) throw new Error(`节点名称 "${name}" 与内置提供方标识冲突，请换用其他名称。`);
-    existing = { name, base_url: baseUrl, api_mode: input.apiMode || detectApiModeForUrl(baseUrl) || 'chat_completions', models: {} };
+    const normalizedMode = input.apiMode ? canonicalApiMode(input.apiMode) : undefined;
+    if (input.apiMode && !normalizedMode) {
+      throw new Error(`不支持的接口协议模式：${input.apiMode}`);
+    }
+    existing = {
+      name,
+      base_url: baseUrl,
+      api_mode: normalizedMode || detectApiModeForUrl(baseUrl) || 'chat_completions',
+      models: {},
+    };
     list.push(existing);
   } else {
     existing.name = name;
     existing.base_url = baseUrl;
-    if (input.apiMode) existing.api_mode = input.apiMode;
+    if (input.apiMode) {
+      const normalizedMode = canonicalApiMode(input.apiMode);
+      if (!normalizedMode) {
+        throw new Error(`不支持的接口协议模式：${input.apiMode}`);
+      }
+      existing.api_mode = normalizedMode;
+    }
   }
 
   const keyEnv = asString(existing.key_env) || customKeyEnvName(name);
@@ -1180,6 +1206,21 @@ export interface UpdateModelThinkingInput {
   thinkingLevels?: ThinkingLevelKey[];
   fixedEffort?: ThinkingLevelKey;
   displayName?: string;
+  nativeRoles?: NativeModelRole[];
+}
+
+function normalizeNativeRoles(value: unknown): NativeModelRole[] {
+  if (!Array.isArray(value)) return [];
+  const roles: NativeModelRole[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const role = item.trim().toLowerCase();
+    if ((role === 'orchestrator' || role === 'executor') && !roles.includes(role)) {
+      roles.push(role);
+    }
+  }
+  const order: NativeModelRole[] = ['orchestrator', 'executor'];
+  return order.filter((role) => roles.includes(role));
 }
 
 export function updateModelConfig(dataDirectory: string, input: UpdateModelThinkingInput): ProviderUiState | undefined {
@@ -1228,6 +1269,19 @@ export function updateModelConfig(dataDirectory: string, input: UpdateModelThink
     delete meta.displayName;
     if (cleanLabel) meta.display_name = cleanLabel;
     else delete meta.display_name;
+  }
+
+  if (input.nativeRoles !== undefined) {
+    delete meta.nativeRoles;
+    const normalizedRoles = normalizeNativeRoles(input.nativeRoles);
+    const providerHasDefaultRoles = normalizeNativeRoles(entry.native_roles ?? entry.nativeRoles).length > 0;
+    if (normalizedRoles.length > 0) {
+      meta.native_roles = normalizedRoles;
+    } else if (providerHasDefaultRoles) {
+      meta.native_roles = [];
+    } else {
+      delete meta.native_roles;
+    }
   }
 
   if (input.thinkingMode !== undefined) {

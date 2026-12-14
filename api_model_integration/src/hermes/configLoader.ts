@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { CustomModel } from '../proxy';
+import type { NativeModelRole } from '../proxy/modelCatalog';
 import { getEnvPreferDotEnv, hasUsableSecret, loadHermesDotEnv } from './dotenv';
 import {
   apiModeToFormat,
@@ -58,6 +59,7 @@ export interface RedactedHermesModel {
   supportsThinking?: boolean;
   supportsVision?: boolean;
   hasApiKey: boolean;
+  nativeRoles?: NativeModelRole[];
   source: 'model' | 'providers' | 'custom_providers';
 }
 
@@ -93,6 +95,18 @@ function asPositiveInt(value: unknown): number | undefined {
 
 function asBool(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
+}
+
+/** Parse `native_roles` / `nativeRoles` into a deduplicated, validated role list. */
+function parseNativeRoles(value: unknown): NativeModelRole[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const roles: NativeModelRole[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const role = item.trim().toLowerCase();
+    if ((role === 'orchestrator' || role === 'executor') && !roles.includes(role)) roles.push(role);
+  }
+  return roles.length > 0 ? roles : undefined;
 }
 
 function isLoopbackOrPrivateUrl(urlStr: string): boolean {
@@ -355,6 +369,10 @@ function buildCustomModels(args: BuildModelArgs): Array<{ model: CustomModel; re
     asBool(entryOverrides.allow_unauthorized ?? entryOverrides.allowUnauthorized) ??
     asBool(providerDefaults.allow_unauthorized ?? providerDefaults.allowUnauthorized) ??
     false;
+  const hasEntryNativeRoles = entryOverrides.native_roles !== undefined || entryOverrides.nativeRoles !== undefined;
+  const nativeRoles = hasEntryNativeRoles
+    ? parseNativeRoles(entryOverrides.native_roles ?? entryOverrides.nativeRoles)
+    : parseNativeRoles(providerDefaults.native_roles ?? providerDefaults.nativeRoles);
 
   const extraBody = {
     ...(asRecord(providerDefaults.extra_body ?? providerDefaults.extraBody) || {}),
@@ -417,7 +435,11 @@ function buildCustomModels(args: BuildModelArgs): Array<{ model: CustomModel; re
             ? baseReasoningEffort !== 'none'
             : (inferred.supportsThinking ?? isThinkingModelCandidate(externalModelName, apiFormat))));
   let maxOutputTokens = explicitMaxOutputTokens;
-  if (maxOutputTokens === undefined && apiFormat === 'openai' && inferredThinkingCandidate) {
+  if (
+    maxOutputTokens === undefined &&
+    (apiFormat === 'openai' || apiFormat === 'responses') &&
+    inferredThinkingCandidate
+  ) {
     // Reasoning models can easily consume 4000 tokens in thought alone before emitting answer text.
     const baseDefault =
       providerId === 'nvidia' || normalizedUrl.toLowerCase().includes('integrate.api.nvidia.com') ? 16_384 : 32_768;
@@ -449,6 +471,7 @@ function buildCustomModels(args: BuildModelArgs): Array<{ model: CustomModel; re
       externalModelName,
       enabled: true,
       allowUnauthorized,
+      ...(nativeRoles ? { nativeRoles } : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       ...(opts.reasoningEffort !== undefined ? { reasoningEffort: opts.reasoningEffort } : {}),
@@ -484,6 +507,7 @@ function buildCustomModels(args: BuildModelArgs): Array<{ model: CustomModel; re
       supportsThinking: model.supportsThinking,
       supportsVision: model.supportsVision,
       hasApiKey: Boolean(apiKey),
+      ...(nativeRoles ? { nativeRoles } : {}),
       source,
     };
     return { model, redacted };

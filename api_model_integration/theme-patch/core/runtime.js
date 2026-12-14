@@ -2331,6 +2331,22 @@
 
   const DICT = Object.assign(Object.create(null), boot.i18nDict || {});
   window.__ag_i18n_dict = DICT;
+  const DICT_LOWER = Object.create(null);
+  for (const key in DICT) {
+    if (key.includes(' ') && typeof DICT[key] === 'string') {
+      const low = key.toLowerCase();
+      if (!(low in DICT_LOWER)) DICT_LOWER[low] = DICT[key];
+    }
+  }
+  function lookupDict(str) {
+    const direct = DICT[str];
+    if (typeof direct === 'string') return direct;
+    if (str.includes(' ')) {
+      const ci = DICT_LOWER[str.toLowerCase()];
+      if (typeof ci === 'string') return ci;
+    }
+    return undefined;
+  }
 
   const RE_MODEL_BTN_TOOLTIP = /^(?:选择模型|SelectModel)(?:(?:Ctrl|Cmd|⌘|Meta)\+\/)?/i;
   function isModelSelectorTrigger(el) {
@@ -2634,6 +2650,8 @@
       /^This deletes\s+(\d+)\s+call recordings?\s*\(([\d.]+\s*MB)\)\s+from your machine\.\s*You can't undo this\.$/i;
     const RE_USED_LIMIT = /^You have used (some|all|most) of your (weekly|5-hour|five-hour|daily) limit,?\s*it will fully refresh in (.*)\.?$/i;
     const RE_NOT_USED_LIMIT = /^You have not used any of your (weekly|5-hour|five-hour|daily) limit\.?$/i;
+    const RE_YOUR_PLAN = /^Your plan:\s*(.+)$/i;
+    const RE_SANDBOX_UNAVAILABLE = /^(.+?)\s+needs?\s+the terminal sandbox,\s*which isn't available on this host\.?$/i;
     const RE_ARIA_BRANCH = /^Branch, current:\s*(.*)$/i;
     const RE_ARIA_PROJECT = /^Select project(?:, current)?:\s*(.*)$/i;
     const RE_ARIA_LOCATION = /^(?:Where the agent runs, current|Select location(?:, current)?):\s*(.*)$/i;
@@ -2715,10 +2733,10 @@
       const trimmed = raw.trim();
       if (!trimmed) return null;
 
-      // 1. 无原型静态词典 O(1) 精确匹配（附句尾句号自动回退；函数式 replace 防止 $&/$1 二次展开）
-      let replacement = DICT[trimmed];
+      // 1. 无原型静态词典 O(1) 精确匹配（附多词小写兜底与句尾句号自动回退；函数式 replace 防止 $&/$1 二次展开）
+      let replacement = lookupDict(trimmed);
       if (typeof replacement !== 'string' && trimmed.endsWith('.')) {
-        const withoutDot = DICT[trimmed.slice(0, -1)];
+        const withoutDot = lookupDict(trimmed.slice(0, -1));
         if (typeof withoutDot === 'string') {
           replacement = withoutDot.endsWith('。') ? withoutDot : withoutDot + '。';
         }
@@ -2726,6 +2744,9 @@
       if (typeof replacement === 'string') {
         if (RE_HAS_CJK.test(replacement) && RE_PURE_ALPHA.test(raw)) {
           return replacement;
+        }
+        if (/^[，。；：、！？]/.test(replacement)) {
+          return raw.replace(/^\s*/, '').replace(trimmed, () => replacement);
         }
         return raw.replace(trimmed, () => replacement);
       }
@@ -2868,6 +2889,10 @@
           return raw.replace(RE_ZIPPING_FOLDER, (_, folder) => '正在打包 ' + folder + '…');
         }
       } else if (firstUpper === 'Y') {
+        const mPlan = trimmed.match(RE_YOUR_PLAN);
+        if (mPlan) {
+          return raw.replace(trimmed, () => '当前方案：' + mPlan[1].trim());
+        }
         const mUsed = trimmed.match(RE_USED_LIMIT);
         if (mUsed) {
           const degreeMap = { some: '部分', all: '全部', most: '大部分' };
@@ -2889,6 +2914,21 @@
           const typeMap = { weekly: '每周', '5-hour': '5 小时', 'five-hour': '5 小时', daily: '每日' };
           const type = typeMap[mNotUsed[1].toLowerCase()] || mNotUsed[1];
           return '您尚未消耗任何' + type + '额度。';
+        }
+      }
+
+      if (trimmed.includes('terminal sandbox')) {
+        const mSandbox = trimmed.match(RE_SANDBOX_UNAVAILABLE);
+        if (mSandbox) {
+          const modes = mSandbox[1]
+            .split(/\s+and\s+/i)
+            .map((part) => {
+              const p = part.trim();
+              if (p.toLowerCase() === 'auto') return '自动模式';
+              return lookupDict(p) || p;
+            })
+            .join('和');
+          return raw.replace(trimmed, () => modes + '需要终端沙箱，当前主机暂不支持。');
         }
       }
 
@@ -2960,7 +3000,8 @@
     }
 
     function resolveAttrTranslation(atrim, el) {
-      if (typeof DICT[atrim] === 'string') return DICT[atrim];
+      const directAttr = lookupDict(atrim);
+      if (typeof directAttr === 'string') return directAttr;
       const mModel = atrim.match(RE_ARIA_MODEL);
       if (mModel) {
         const mName = mModel[1].trim();
@@ -3016,7 +3057,11 @@
       if (mLoc) {
         const locName = mLoc[1].trim();
         const mappedLoc =
-          locName === 'This Computer' ? '本机' : locName === 'Remote' ? '远程' : DICT[locName] || locName;
+          locName === 'This Computer' || locName === 'This computer'
+            ? '本机'
+            : locName === 'Remote'
+            ? '远程'
+            : lookupDict(locName) || locName;
         return '智能体运行位置，当前：' + mappedLoc;
       }
       const mVer = atrim.match(RE_ARIA_VERSION);

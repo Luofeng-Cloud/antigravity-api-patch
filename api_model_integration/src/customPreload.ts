@@ -24,6 +24,7 @@ interface HermesModelSummary {
   supportsThinking?: boolean;
   supportsVision?: boolean;
   hasApiKey?: boolean;
+  nativeRoles?: string[];
   source?: string;
   nativeCatalogId?: string;
   nativeModelId?: string;
@@ -88,6 +89,7 @@ interface SelectedModelUi {
   thinkingLevels: string[];
   fixedEffort?: string;
   variantCount: number;
+  nativeRoles?: string[];
   effortRoutes?: Record<string, EffortRoutePreviewUi>;
 }
 
@@ -152,6 +154,16 @@ const EFFORT_LABELS: Record<string, string> = {
 };
 
 const ALL_THINKING_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+const ALL_NATIVE_ROLES: Array<['orchestrator' | 'executor', string]> = [
+  ['orchestrator', 'Orchestrator'],
+  ['executor', 'Executor'],
+];
+const API_MODE_OPTIONS: Array<[string, string]> = [
+  ['chat_completions', 'OpenAI 兼容 (/v1/chat/completions)'],
+  ['codex_responses', 'OpenAI Responses (/v1/responses)'],
+  ['anthropic_messages', 'Anthropic Messages (/v1/messages)'],
+  ['gemini_native', 'Google Gemini 原生协议'],
+];
 
 const hermesAPI = {
   getCustomModels: (): Promise<HermesModelSummary[]> => ipcRenderer.invoke('storage:get-custom-models'),
@@ -376,6 +388,7 @@ window.addEventListener('DOMContentLoaded', () => {
     supportsVision: boolean;
     reasoningEffort?: string;
     thinkingLevels?: string[];
+    nativeRoles?: string[];
     variantCount: number;
   }
 
@@ -400,6 +413,7 @@ window.addEventListener('DOMContentLoaded', () => {
           supportsVision: Boolean(m.supportsVision),
           reasoningEffort: m.reasoningEffort,
           thinkingLevels: m.thinkingLevels ? [...m.thinkingLevels] : undefined,
+          nativeRoles: m.nativeRoles ? [...m.nativeRoles] : undefined,
           variantCount: 1,
         });
       } else {
@@ -723,6 +737,64 @@ window.addEventListener('DOMContentLoaded', () => {
           info.append(controls);
         }
 
+        const currentRoles = new Set(selectedMeta?.nativeRoles ?? g.nativeRoles ?? []);
+        const rolesBox = element('div', 'agy-levels-box');
+        rolesBox.setAttribute('data-testid', 'native-roles-box');
+        const rolesLabel = element('span', 'agy-muted', '原生角色：');
+        rolesLabel.style.alignSelf = 'center';
+        rolesBox.append(rolesLabel);
+        for (const [roleKey, roleLabel] of ALL_NATIVE_ROLES) {
+          const chip = element('label', 'agy-level-chip');
+          chip.title = `勾选后将该模型注入原生 Settings → Models → ${roleLabel} 选择器`;
+          const cb = element('input');
+          cb.type = 'checkbox';
+          cb.checked = currentRoles.has(roleKey);
+          cb.setAttribute('data-native-role', roleKey);
+          cb.addEventListener('change', async () => {
+            const nextSet = new Set(currentRoles);
+            if (cb.checked) nextSet.add(roleKey);
+            else nextSet.delete(roleKey);
+            const orderedRoles = ALL_NATIVE_ROLES.map(([key]) => key).filter((key) => nextSet.has(key));
+            const allBoxes = Array.from(rolesBox.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+            allBoxes.forEach((box) => {
+              box.disabled = true;
+            });
+            try {
+              const res = await hermesAPI.updateModelThinking({
+                scopeKey: g.scopeKey,
+                modelKey: g.modelKey,
+                isCustom: providerState.isCustom,
+                nativeRoles: orderedRoles,
+              });
+              if (!res.success) {
+                cb.checked = !cb.checked;
+                setStatus(statusEl, res.error || '更新原生角色设置失败', true);
+                return;
+              }
+              if (res.providers) providerList = res.providers;
+              if (res.status) lastStatus = res.status;
+              triggerNativeModelRefresh(res.liveRefresh);
+              updatePanelVisuals();
+              setStatus(
+                statusEl,
+                formatStatusWithSync(
+                  orderedRoles.length
+                    ? `已更新「${g.displayName}」原生角色：${orderedRoles.join(' / ')}。`
+                    : `已取消「${g.displayName}」的原生 Orchestrator / Executor 角色。`,
+                  res.liveRefresh,
+                ),
+              );
+            } finally {
+              allBoxes.forEach((box) => {
+                box.disabled = false;
+              });
+            }
+          });
+          chip.append(cb, document.createTextNode(roleLabel));
+          rolesBox.append(chip);
+        }
+        info.append(rolesBox);
+
         const renameBtn = button(
           renamingRowKey === rowKey ? '收起改名' : '改名',
           () => {
@@ -801,11 +873,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
       const modeSelect = element('select', 'agy-select');
       modeSelect.setAttribute('data-field', 'apiMode');
-      for (const [val, label] of [
-        ['chat_completions', 'OpenAI 兼容 (/v1/chat/completions)'],
-        ['anthropic_messages', 'Anthropic Messages (/v1/messages)'],
-        ['gemini_native', 'Google Gemini 原生协议'],
-      ]) {
+      for (const [val, label] of API_MODE_OPTIONS) {
         const opt = element('option', '', label);
         opt.value = val;
         modeSelect.append(opt);
@@ -951,14 +1019,28 @@ window.addEventListener('DOMContentLoaded', () => {
         urlInput.value = p.baseUrl;
         urlInput.placeholder = p.defaultBaseUrl || 'https://api.example.com/v1';
 
+        let cardModeSelect: HTMLSelectElement | null = null;
+        if (p.isCustom) {
+          cardModeSelect = element('select', 'agy-select');
+          cardModeSelect.setAttribute('data-role', 'api-mode');
+          for (const [val, label] of API_MODE_OPTIONS) {
+            const opt = element('option', '', label);
+            opt.value = val;
+            opt.selected = p.apiMode === val;
+            cardModeSelect.append(opt);
+          }
+        }
+
         const saveCreds = async (silentSuccess = false): Promise<boolean> => {
           const typedKey = keyInput.value.trim();
           const typedUrl = urlInput.value.trim();
+          const selectedApiMode = cardModeSelect?.value;
           const res = await hermesAPI.saveProviderCredentials({
             scopeKey: p.scopeKey,
             providerId: p.providerId,
             isCustom: p.isCustom,
             ...(typedKey ? { apiKey: typedKey } : {}),
+            ...(selectedApiMode ? { apiMode: selectedApiMode } : {}),
             baseUrl: typedUrl,
           });
           if (!res.success) {
@@ -988,7 +1070,8 @@ window.addEventListener('DOMContentLoaded', () => {
           async () => {
             const typedKey = keyInput.value.trim();
             const typedUrl = urlInput.value.trim();
-            if (typedKey || typedUrl !== p.baseUrl) {
+            const selectedApiMode = cardModeSelect?.value;
+            if (typedKey || typedUrl !== p.baseUrl || (selectedApiMode && selectedApiMode !== p.apiMode)) {
               const ok = await saveCreds(true);
               if (!ok) return;
             }
@@ -998,6 +1081,7 @@ window.addEventListener('DOMContentLoaded', () => {
               isCustom: p.isCustom,
               apiKey: typedKey || undefined,
               baseUrl: typedUrl || latest?.baseUrl || p.baseUrl,
+              ...(selectedApiMode ? { apiMode: selectedApiMode } : {}),
               forceRefresh: true,
             });
             discoveryByScope.set(p.scopeKey, discovery);
@@ -1065,7 +1149,13 @@ window.addEventListener('DOMContentLoaded', () => {
         }
 
         keyField.append(keyRow);
-        urlField.append(urlInput);
+        if (cardModeSelect) {
+          const urlRow = element('div', 'agy-inline');
+          urlRow.append(urlInput, cardModeSelect);
+          urlField.append(urlRow);
+        } else {
+          urlField.append(urlInput);
+        }
         body.append(keyField, urlField);
 
         // Manual model addition (helpful for endpoints without /models listing)

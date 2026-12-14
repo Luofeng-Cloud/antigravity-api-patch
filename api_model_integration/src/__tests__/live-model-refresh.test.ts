@@ -74,6 +74,7 @@ function loadCustomIpc(options: {
       configureLiveModelRefresh: (runtime: Record<string, unknown>) => void;
       refreshLiveAntigravityModels: (sender?: unknown) => Promise<Record<string, unknown>>;
       RENDERER_MODEL_REFRESH_SCRIPT: string;
+      buildRendererRefreshScript: (roleIds?: { orchestrators: string[]; executors: string[] }) => string;
     },
   };
 }
@@ -268,6 +269,73 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
     const res3 = await runInContext(script, dom3.getInternalVMContext());
     expect(res3).toEqual({ ok: false, reason: 'no-react-fiber' });
     dom3.window.close();
+
+    // Case 4: buildRendererRefreshScript live-patches Mendel role provider and getMendelFlags on toggle/untoggle
+    const dom4 = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      runScripts: 'outside-only',
+    });
+    const baseRolesJson = JSON.stringify({
+      orchestrators: ['gemini-4-neon'],
+      executors: ['gemini-4-hydrogen'],
+    });
+    const roleProvider = {
+      getState: () => baseRolesJson,
+      onDidChange: (_cb: (v: string) => void) => ({ dispose: () => undefined }),
+    };
+    const lsClient = {
+      getMendelFlags: async () => ({
+        experimentConfig: {
+          experiments: [
+            {
+              keyString: 'orchestrator-model-roles',
+              payload: { case: 'string', value: baseRolesJson },
+            },
+          ],
+        },
+      }),
+    };
+    const refreshModels4 = vi.fn(async () => undefined);
+    const root4 = dom4.window.document.getElementById('root') as unknown as Record<string, unknown>;
+    const childFiber4 = { memoizedProps: { refreshModels: refreshModels4, modelOptions: [] }, child: null, sibling: null };
+    const hostRoot4 = {
+      memoizedProps: { value: lsClient },
+      memoizedState: { memoizedState: [roleProvider], next: null },
+      child: childFiber4,
+      sibling: null,
+      return: null,
+    };
+    root4['__reactContainer$roles'] = { stateNode: { current: hostRoot4 } };
+
+    const addRes = await runInContext(
+      loaded.exports.buildRendererRefreshScript({ orchestrators: ['custom-mimo'], executors: ['custom-mimo'] }),
+      dom4.getInternalVMContext(),
+    );
+    expect(addRes).toEqual({ ok: true, method: 'refreshModels' });
+    expect(refreshModels4).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(roleProvider.getState())).toEqual({
+      orchestrators: ['gemini-4-neon', 'custom-mimo'],
+      executors: ['gemini-4-hydrogen', 'custom-mimo'],
+    });
+    const patchedMendel = await lsClient.getMendelFlags();
+    expect(JSON.parse(patchedMendel.experimentConfig.experiments[0].payload.value)).toEqual({
+      orchestrators: ['gemini-4-neon', 'custom-mimo'],
+      executors: ['gemini-4-hydrogen', 'custom-mimo'],
+    });
+
+    const listener = vi.fn();
+    roleProvider.onDidChange(listener);
+    await runInContext(
+      loaded.exports.buildRendererRefreshScript({ orchestrators: [], executors: [] }),
+      dom4.getInternalVMContext(),
+    );
+    expect(JSON.parse(roleProvider.getState())).toEqual({
+      orchestrators: ['gemini-4-neon'],
+      executors: ['gemini-4-hydrogen'],
+    });
+    expect(listener).toHaveBeenCalledWith(
+      JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: ['gemini-4-hydrogen'] }),
+    );
+    dom4.window.close();
   });
 
   it('customPreload skips redundant native quota Refresh click when liveRefresh succeeded', async () => {

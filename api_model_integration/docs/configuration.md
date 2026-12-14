@@ -52,6 +52,26 @@ custom_providers:
 | `system_prompt` | Optional per-model instruction appended after Antigravity's built-in system instruction. |
 | `extra_headers`, `extra_body`, `allow_unauthorized` | Custom request headers, additional JSON body keys, or explicit self-signed TLS opt-in. |
 | `timeout`, `idle_timeout`, `max_retries`, `fallback_models` | Per-model timeouts, retry limit (`0-5`), and fallback model internal names. |
+| `native_roles` | Optional `[orchestrator, executor]` array (model or provider level) to advertise custom models in Antigravity's native **Settings → Models → Orchestrator / Executor** pickers. Also configurable directly in the Settings UI model cards. |
+
+---
+
+## Orchestrator / Executor Custom Models
+
+Toggle **Orchestrator** / **Executor** checkboxes on any enabled model card in **Settings → 已选模型与思考等级**, or add `native_roles` in `hermes_models.yaml`:
+
+```yaml
+providers:
+  deepseek:
+    models:
+      deepseek-v4-pro:
+        native_roles: [orchestrator, executor]
+```
+
+- `orchestrator` and `executor` are the only accepted values; duplicates and unknown values are ignored. Setting `native_roles: []` on a model explicitly opts it out of provider-level defaults.
+- The proxy intercepts `/v1internal:listExperiments` (including compressed responses) and appends each enabled opted-in model's base `custom-*` catalog ID to the `orchestrator-model-roles` flag without touching other flags or upstream ordering.
+- Thinking-level variants share one base ID because the Hub strips the `-low` / `-medium` / `-high` / `-xhigh` / `-max` suffix before matching picker options against the flag.
+- When no enabled model opts in, identity allocation is skipped completely and `/v1internal:listExperiments` passes through untouched.
 
 ---
 

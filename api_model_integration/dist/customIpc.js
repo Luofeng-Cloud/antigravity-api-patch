@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RENDERER_MODEL_REFRESH_SCRIPT = void 0;
 exports.configureLiveModelRefresh = configureLiveModelRefresh;
+exports.buildRendererRefreshScript = buildRendererRefreshScript;
 exports.refreshLiveAntigravityModels = refreshLiveAntigravityModels;
 exports.registerCustomModelHandlers = registerCustomModelHandlers;
 /** Hermes-style model configuration IPC channels (status, credentials, discovery, thinking levels, open config). */
@@ -171,10 +172,81 @@ function forceRefreshLanguageServerModels(port, csrfToken, protocol) {
         }
     });
 }
-exports.RENDERER_MODEL_REFRESH_SCRIPT = `(async function () {
+const DEFAULT_RENDERER_ORCHESTRATOR_ROLES = {
+    orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
+    executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
+};
+function buildRendererRefreshScript(roleIds) {
+    const serializedRoles = roleIds ? JSON.stringify(roleIds) : 'null';
+    const defaultRoles = JSON.stringify(DEFAULT_RENDERER_ORCHESTRATOR_ROLES);
+    return `(async function () {
   try {
     var rootEl = document.getElementById('root') || (document.body && document.body.firstElementChild) || document.body;
     if (!rootEl) return { ok: false, reason: 'no-root' };
+
+    var customRoles = ${serializedRoles};
+    var defaultNativeRoles = ${defaultRoles};
+
+    var mergeRolesJson = function (rawStr) {
+      var active = window.__agCustomOrchestratorRoles;
+      if (!active || !Array.isArray(active.orchestrators) || !Array.isArray(active.executors)) {
+        return rawStr;
+      }
+      var parsed = null;
+      if (typeof rawStr === 'string' && rawStr.trim()) {
+        try {
+          var obj = JSON.parse(rawStr);
+          if (obj && typeof obj === 'object' && Array.isArray(obj.orchestrators) && Array.isArray(obj.executors)) {
+            parsed = obj;
+          }
+        } catch (_e) {}
+      }
+      var base = parsed || {
+        orchestrators: defaultNativeRoles.orchestrators.slice(),
+        executors: defaultNativeRoles.executors.slice(),
+      };
+      var mergeList = function (existing, additions) {
+        var out = [];
+        var seen = Object.create(null);
+        for (var i = 0; i < existing.length; i++) {
+          var id = existing[i];
+          if (typeof id !== 'string' || !id) continue;
+          if (id.indexOf('custom-') === 0) continue;
+          if (!seen[id]) {
+            seen[id] = true;
+            out.push(id);
+          }
+        }
+        for (var j = 0; j < additions.length; j++) {
+          var cid = additions[j];
+          if (typeof cid !== 'string' || !cid || seen[cid]) continue;
+          seen[cid] = true;
+          out.push(cid);
+        }
+        return out;
+      };
+      var nextObj = {};
+      for (var k in base) {
+        if (Object.prototype.hasOwnProperty.call(base, k)) nextObj[k] = base[k];
+      }
+      nextObj.orchestrators = mergeList(base.orchestrators, active.orchestrators);
+      nextObj.executors = mergeList(base.executors, active.executors);
+      return JSON.stringify(nextObj);
+    };
+
+    var isRoleProvider = function (val) {
+      if (!val || typeof val !== 'object') return false;
+      if (typeof val.getState !== 'function' || typeof val.onDidChange !== 'function') return false;
+      if (val.__agRoleProviderPatched) return true;
+      try {
+        var st = val.getState();
+        if (typeof st !== 'string' || st.indexOf('orchestrators') === -1) return false;
+        var parsed = JSON.parse(st);
+        return Boolean(parsed && typeof parsed === 'object' && Array.isArray(parsed.orchestrators) && Array.isArray(parsed.executors));
+      } catch (_e) {
+        return false;
+      }
+    };
 
     var findFiber = function (el) {
       if (!el) return null;
@@ -205,9 +277,12 @@ exports.RENDERER_MODEL_REFRESH_SCRIPT = `(async function () {
     var refreshModelsFn = null;
     var agentService = null;
     var reduxStore = null;
+    var lsClient = null;
+    var roleProviders = [];
+    var seenProviders = typeof Set === 'function' ? new Set() : null;
     var stack = [startFiber];
     var visited = 0;
-    var MAX_NODES = 25000;
+    var MAX_NODES = 30000;
 
     while (stack.length > 0 && visited < MAX_NODES) {
       var fiber = stack.pop();
@@ -228,6 +303,9 @@ exports.RENDERER_MODEL_REFRESH_SCRIPT = `(async function () {
           if (!agentService && typeof val.getUserStatus === 'function') {
             agentService = val;
           }
+          if (!lsClient && typeof val.getMendelFlags === 'function') {
+            lsClient = val;
+          }
           if (
             !reduxStore &&
             val.store &&
@@ -244,9 +322,86 @@ exports.RENDERER_MODEL_REFRESH_SCRIPT = `(async function () {
         }
       }
 
-      if (refreshModelsFn) break;
+      if (customRoles) {
+        var hook = fiber.memoizedState;
+        var hDepth = 0;
+        while (hook && hDepth < 40) {
+          var ms = hook.memoizedState;
+          var candidate = Array.isArray(ms) ? ms[0] : ms;
+          if (isRoleProvider(candidate)) {
+            if (!seenProviders || !seenProviders.has(candidate)) {
+              if (seenProviders) seenProviders.add(candidate);
+              roleProviders.push(candidate);
+            }
+          }
+          hook = hook.next;
+          hDepth++;
+        }
+      }
+
+      if (!customRoles && refreshModelsFn) break;
       if (fiber.sibling) stack.push(fiber.sibling);
       if (fiber.child) stack.push(fiber.child);
+    }
+
+    if (customRoles) {
+      window.__agCustomOrchestratorRoles = customRoles;
+      for (var pIdx = 0; pIdx < roleProviders.length; pIdx++) {
+        (function (rp) {
+          if (!rp.__agRoleProviderPatched) {
+            var origGetState = rp.getState.bind(rp);
+            var origOnDidChange = rp.onDidChange.bind(rp);
+            var listeners = typeof Set === 'function' ? new Set() : null;
+            rp.__agRoleProviderPatched = true;
+            rp.__agOrigGetState = origGetState;
+            rp.__agRoleListeners = listeners;
+            rp.getState = function () {
+              return mergeRolesJson(origGetState());
+            };
+            rp.onDidChange = function (listener) {
+              var disp = origOnDidChange(listener);
+              if (listeners && typeof listener === 'function') listeners.add(listener);
+              return {
+                dispose: function () {
+                  if (listeners && typeof listener === 'function') listeners.delete(listener);
+                  if (disp && typeof disp.dispose === 'function') return disp.dispose();
+                },
+              };
+            };
+          }
+          var nextJson = rp.getState();
+          if (rp.__agRoleListeners && typeof rp.__agRoleListeners.forEach === 'function') {
+            rp.__agRoleListeners.forEach(function (cb) {
+              try {
+                cb(nextJson);
+              } catch (_e) {}
+            });
+          }
+        })(roleProviders[pIdx]);
+      }
+      if (lsClient && !lsClient.__agMendelPatched && typeof lsClient.getMendelFlags === 'function') {
+        var origGetMendel = lsClient.getMendelFlags.bind(lsClient);
+        lsClient.__agMendelPatched = true;
+        lsClient.getMendelFlags = async function () {
+          var resp = await origGetMendel.apply(this, arguments);
+          try {
+            var exps = resp && resp.experimentConfig && resp.experimentConfig.experiments;
+            if (Array.isArray(exps)) {
+              var found = null;
+              for (var eIdx = 0; eIdx < exps.length; eIdx++) {
+                if (exps[eIdx] && exps[eIdx].keyString === 'orchestrator-model-roles') {
+                  found = exps[eIdx];
+                  break;
+                }
+              }
+              if (found && found.payload && found.payload.case === 'string') {
+                found.payload = { case: 'string', value: mergeRolesJson(found.payload.value) };
+              }
+            }
+          } catch (_e) {}
+          return resp;
+        };
+      }
     }
 
     if (typeof refreshModelsFn === 'function') {
@@ -266,6 +421,8 @@ exports.RENDERER_MODEL_REFRESH_SCRIPT = `(async function () {
     return { ok: false, reason: err && err.message ? String(err.message) : String(err) };
   }
 })()`;
+}
+exports.RENDERER_MODEL_REFRESH_SCRIPT = buildRendererRefreshScript();
 function isSameOriginHubWebContents(wc, lsPort) {
     try {
         if (!wc || (typeof wc.isDestroyed === 'function' && wc.isDestroyed()))
@@ -318,11 +475,32 @@ function collectTargetHubWebContents(senders, lsPort) {
     }
     return [...targets.values()];
 }
-async function runRendererRefreshOnTarget(wc) {
+function resolveCurrentOrchestratorRoleIds() {
+    try {
+        if (!electron_1.app || typeof electron_1.app.getPath !== 'function')
+            return undefined;
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+        const catalogMod = require('./proxy/modelCatalog');
+        if (typeof catalogMod.collectOptedInOrchestratorRoleIds !== 'function')
+            return undefined;
+        const dataDirectory = getDataDirectory();
+        const snapshot = (0, configLoader_1.loadHermesModels)(dataDirectory);
+        const hasOptIn = snapshot.models.some((model) => model.enabled !== false && Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0);
+        if (!hasOptIn)
+            return { orchestrators: [], executors: [] };
+        const identities = new Map((0, modelIdentity_1.allocateModelIdentities)(dataDirectory, snapshot.models).map((id) => [id.name, id]));
+        return catalogMod.collectOptedInOrchestratorRoleIds(snapshot.models, identities);
+    }
+    catch {
+        return undefined;
+    }
+}
+async function runRendererRefreshOnTarget(wc, roleIds) {
     let timer;
     try {
+        const script = roleIds ? buildRendererRefreshScript(roleIds) : exports.RENDERER_MODEL_REFRESH_SCRIPT;
         const res = await Promise.race([
-            wc.executeJavaScript(exports.RENDERER_MODEL_REFRESH_SCRIPT, false),
+            wc.executeJavaScript(script, false),
             new Promise((resolve) => {
                 timer = setTimeout(() => resolve({ ok: false, reason: 'ui-refresh-timeout' }), UI_REFRESH_TIMEOUT_MS);
                 timer.unref?.();
@@ -374,7 +552,8 @@ async function performLiveModelRefresh(senders) {
             reason: 'no-hub-webcontents',
         };
     }
-    const results = await Promise.all(targets.map((wc) => runRendererRefreshOnTarget(wc)));
+    const roleIds = resolveCurrentOrchestratorRoleIds();
+    const results = await Promise.all(targets.map((wc) => runRendererRefreshOnTarget(wc, roleIds)));
     const succeeded = results.find((r) => r.ok);
     if (succeeded) {
         return {

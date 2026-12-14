@@ -151,7 +151,7 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
                                 type: 'function',
                                 function: {
                                     name: originalName,
-                                    arguments: typeof originalArgs === 'string' ? originalArgs : JSON.stringify(originalArgs || {}),
+                                    arguments: typeof originalArgs === 'string' ? originalArgs : (0, utils_1.stableSerialize)(originalArgs || {}),
                                 },
                             });
                         }
@@ -228,14 +228,14 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
     // Models requiring max_completion_tokens instead of max_tokens:
     // - Legacy o-series: o1, o3, o4-mini (any format: o1, o1-mini, openai/o3, etc.)
     // - Legacy gpt-4.1 series: gpt-4.1, 4.1-mini, gpt-4.1-nano (any prefix)
-    // - GPT-5.x thinking/pro: gpt-5.4-thinking, gpt-5.5-pro, etc.
-    //   (OpenAI unified under GPT-5.x in Feb 2026, deprecated all previous models)
+    // - Modern GPT-5+ series: gpt-5.x, gpt-6.x, etc.
     const lowerName = modelName.toLowerCase();
     const isThinkingModel = /thinking|reasoning/i.test(lowerName);
     const isReasoningModel = /(^|\/|^openai\/)(o1|o3|o4)(-|$|mini|pro)/i.test(lowerName);
     const is41Model = /(^|\/|^openai\/)(gpt-)?4\.1(-|mini|nano)/i.test(lowerName);
-    const is5Series = /(^|\/|^openai\/)gpt-5(?:\.\d+)?(?:[-_]|$)/i.test(lowerName);
-    const needsCompletionTokens = isThinkingModel || isReasoningModel || is41Model || is5Series;
+    const modernGptMatch = /(?:^|\/|^openai\/)gpt-(\d+)(?:\.\d+)?(?:[-_]|$)/i.exec(lowerName);
+    const isModernGpt = modernGptMatch !== null && Number(modernGptMatch[1]) >= 5;
+    const needsCompletionTokens = isThinkingModel || isReasoningModel || is41Model || isModernGpt;
     const needsNoTemperature = isThinkingModel || isReasoningModel;
     const maxTokens = geminiBody.generationConfig?.maxOutputTokens ?? 4000;
     const payload = {
@@ -293,6 +293,21 @@ function parseDSMLToolCalls(text) {
         return null;
     }
 }
+function buildOpenAIUsageMetadata(usage) {
+    const cachedTokens = typeof usage?.prompt_tokens_details?.cached_tokens === 'number'
+        ? usage.prompt_tokens_details.cached_tokens
+        : typeof usage?.prompt_cache_hit_tokens === 'number'
+            ? usage.prompt_cache_hit_tokens
+            : undefined;
+    return {
+        promptTokenCount: usage?.prompt_tokens || 0,
+        candidatesTokenCount: usage?.completion_tokens || 0,
+        totalTokenCount: usage?.total_tokens || 0,
+        ...(typeof cachedTokens === 'number' && Number.isFinite(cachedTokens) && cachedTokens >= 0
+            ? { cachedContentTokenCount: cachedTokens }
+            : {}),
+    };
+}
 function mapOpenAIToGemini(openAiRes, modelName, toolSchemas) {
     const choice = openAiRes.choices?.[0];
     const reasoning = choice?.message?.reasoning_content || choice?.message?.reasoning || '';
@@ -333,11 +348,7 @@ function mapOpenAIToGemini(openAiRes, modelName, toolSchemas) {
             parts.unshift({ text: reasoning, thought: true });
         return {
             candidates: [{ content: { parts, role: 'model' }, finishReason: 'STOP', index: 0 }],
-            usageMetadata: {
-                promptTokenCount: openAiRes.usage?.prompt_tokens || 0,
-                candidatesTokenCount: openAiRes.usage?.completion_tokens || 0,
-                totalTokenCount: openAiRes.usage?.total_tokens || 0,
-            },
+            usageMetadata: buildOpenAIUsageMetadata(openAiRes.usage),
         };
     }
     const text = choice?.message?.content || '';
@@ -354,11 +365,7 @@ function mapOpenAIToGemini(openAiRes, modelName, toolSchemas) {
             parts.unshift({ text: reasoning, thought: true });
         return {
             candidates: [{ content: { parts, role: 'model' }, finishReason: 'STOP', index: 0 }],
-            usageMetadata: {
-                promptTokenCount: openAiRes.usage?.prompt_tokens || 0,
-                candidatesTokenCount: openAiRes.usage?.completion_tokens || 0,
-                totalTokenCount: openAiRes.usage?.total_tokens || 0,
-            },
+            usageMetadata: buildOpenAIUsageMetadata(openAiRes.usage),
         };
     }
     const parts = [];
@@ -379,11 +386,7 @@ function mapOpenAIToGemini(openAiRes, modelName, toolSchemas) {
                 : 'OTHER';
     return {
         candidates: [{ content: { parts, role: 'model' }, finishReason, index: 0 }],
-        usageMetadata: {
-            promptTokenCount: openAiRes.usage?.prompt_tokens || 0,
-            candidatesTokenCount: openAiRes.usage?.completion_tokens || 0,
-            totalTokenCount: openAiRes.usage?.total_tokens || 0,
-        },
+        usageMetadata: buildOpenAIUsageMetadata(openAiRes.usage),
     };
 }
 // ─── STREAM CHUNK: OpenAI → Gemini ────────────────────────────────────────

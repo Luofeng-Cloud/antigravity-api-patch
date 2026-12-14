@@ -21,7 +21,7 @@ export declare function beginDiagnosticRequest(input: {
 }): {
     /** Usage belongs to the final attempted provider/model, not a sum of retry billing. */
     resetUsage(): void;
-    observe(value: unknown, format: "openai" | "anthropic" | "google"): void;
+    observe(value: unknown, format: "openai" | "anthropic" | "google" | "responses"): void;
     finish(result: {
         outcome: DiagnosticOutcome;
         status?: number;

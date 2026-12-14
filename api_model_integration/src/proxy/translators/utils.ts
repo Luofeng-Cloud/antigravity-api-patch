@@ -623,7 +623,7 @@ export function formatTranslatedResponse(translatedInfo: TranslatedCallInfo, res
 
 // ─── Deterministic Tool Call ID ────────────────────────────────────────────
 
-function stableSerialize(value: unknown, depth = 0): string {
+export function stableSerialize(value: unknown, depth = 0): string {
   if (depth > 32) return '"[depth]"';
   if (value === null || value === undefined) return 'null';
   if (typeof value === 'boolean' || typeof value === 'number') return JSON.stringify(value);

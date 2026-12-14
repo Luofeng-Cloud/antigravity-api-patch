@@ -2,6 +2,7 @@ import * as http from 'http';
 import type { CustomModel } from '../proxy';
 import { GeminiBody } from './requestOptions';
 import { subagentRouting } from './subagentRouting';
+export declare function clearCompatibilityCache(): void;
 export declare function getProxyMetrics(): {
     circuits: {
         tracked: number;
@@ -43,7 +44,7 @@ export declare class StreamUsageTracker {
     private anthInput;
     private anthCacheRead;
     private anthCacheCreate;
-    observe(chunk: Record<string, unknown>, format: 'openai' | 'anthropic' | 'google'): boolean;
+    observe(chunk: Record<string, unknown>, format: 'openai' | 'anthropic' | 'google' | 'responses'): boolean;
     snapshot(): UsageMetadata | undefined;
     hasCompletionUsage(): boolean;
 }

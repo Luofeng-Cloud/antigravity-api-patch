@@ -93,8 +93,8 @@
 | :--- | :--- | :--- | :--- |
 | **运行依赖与配置解耦** | 需独立部署 Python / 外部代理服务，或把密钥与模型混存在单一 JSON 文件中 | **纯 TypeScript 零外部运行依赖**；拓扑声明存于 `~/.gemini/antigravity/hermes_models.yaml`，密钥隔离存于 `.env`，支持原子读写与占位符过滤 | [`src/hermes/configLoader.ts`](api_model_integration/src/hermes/configLoader.ts)<br>[`src/hermes/configWriter.ts`](api_model_integration/src/hermes/configWriter.ts) |
 | **免重启热刷新与多服务商发现** | 修改模型或思考等级需重启客户端；手写 JSON 易拼错、渠道多时下拉菜单杂乱 | 设置页原生内嵌**两栏交互式控制台**（30 个主流预设 + 自定义节点），支持 OpenAI / Anthropic / Gemini / Ollama 多协议发现与**改名/切档/增删后 10ms 级免重启实时生效**（LS Connect RPC + Redux 状态同步） | [`src/customPreload.ts`](api_model_integration/src/customPreload.ts)<br>[`src/customIpc.ts`](api_model_integration/src/customIpc.ts) |
-| **5 档思考与全厂商 4 层自适应** | 不同厂商思考参数不兼容，选错档位直接 HTTP 400 或 SSE 流内 `Invalid request` 中断 | 保留原生 `>` **`Low / Medium / High / XHigh / Max` 五档**；优先透传 `/models` 的 `supportedEfforts`，统一拦截 HTTP `400/422`、SSE 首包 `chunk.error` 与非流式 JSON `error` 并执行保守试探降级，7 天持久化学习至 `runtime_effort_caps.json` | [`src/hermes/reasoningPolicy.ts`](api_model_integration/src/hermes/reasoningPolicy.ts)<br>[`src/proxy/customRequest.ts`](api_model_integration/src/proxy/customRequest.ts) |
-| **官方 Cloud Code 与缓存容错** | 切换模型后历史 `thoughtSignature` 失效报 400、缺省工具 ID 每轮随机变化击穿前缀缓存，或 Anthropic 协议缺少缓存断点 | 完整保留 **`thoughtSignature` 400 自动修复重发**、**确定性 SHA-256 工具调用 ID**（跨模型防前缀失效）、**Anthropic 标准 `cache_control` 断点 + 400 降级兜底**、原生目录磁盘缓存与 **Gemini 4 Long Decode 多跳续传** | [`src/proxy.ts`](api_model_integration/src/proxy.ts)<br>[`src/proxy/translators/anthropic.ts`](api_model_integration/src/proxy/translators/anthropic.ts) |
+| **5 档思考与全厂商 4 层自适应** | 不同厂商思考参数不兼容，选错档位直接 HTTP 400 或 SSE 流内 `Invalid request` 中断 | 保留原生 `>` **`Low / Medium / High / XHigh / Max` 五档**，并支持在设置卡片一键勾选注入原生 **`Orchestrator / Executor`** 角色选择器；优先透传 `/models` 的 `supportedEfforts`，统一拦截 HTTP `400/422`、SSE 首包 `chunk.error` 与非流式 JSON `error` 并执行保守试探降级，7 天持久化学习至 `runtime_effort_caps.json` | [`src/hermes/reasoningPolicy.ts`](api_model_integration/src/hermes/reasoningPolicy.ts)<br>[`src/proxy/customRequest.ts`](api_model_integration/src/proxy/customRequest.ts) |
+| **官方 Cloud Code 与缓存容错** | 切换模型后历史 `thoughtSignature` / `thinking` 签名失效报 400、缺省工具 ID 每轮随机变化击穿前缀缓存，或缺少 Responses 协议支持 | 完整支持 **`OpenAI Chat` / `OpenAI Responses (/v1/responses)` / `Anthropic` / `Gemini Native`** 四协议翻译；保留 `thoughtSignature` 400 自动修复、**Cloud Code Claude `thinking` 签名异常自愈**、**确定性 SHA-256 工具调用 ID + 参数稳定序列化**、Anthropic `cache_control` 断点降级兜底与 **Gemini 4 Long Decode 多跳续传** | [`src/proxy.ts`](api_model_integration/src/proxy.ts)<br>[`src/proxy/translators/responses.ts`](api_model_integration/src/proxy/translators/responses.ts) |
 | **内置浏览器 Chrome 风格网页翻译** | Antigravity 内置浏览器缺乏原生整页翻译，或悬浮窗遮挡网页正文与干扰 AI 浏览器子代理 | 隔离世界无损 DOM 翻译引擎（默认整页替换 + 0ms 还原原文 / 双语对照），地址栏原生嵌入 `G文` 按钮、Google 翻译优先 + Bing 自动回退 + 4000 条 LRU 缓存、右键菜单与 `Alt+T` 快捷键，并严格排除 `mcpAppViews`（`agy-mcp-app://`）及在 AI 子代理接管时自动静默 | [`src/browserTranslate.ts`](api_model_integration/src/browserTranslate.ts)<br>[`src/customPreload.ts`](api_model_integration/src/customPreload.ts) |
 | **昼夜主题、汉化与实时指标** | 硬改前端 bundle 易随小版本失效，且无法感知自定义模型上下文上限 | **纯运行时 CDP 非侵入守护进程**（`core/` 内核 + `user/` 2.5s 热重载），提供 `ios27` 液态玻璃/暖橙/冰蓝/深色预设、原型安全深度汉化（支持设置页 `主题模式` 行 `[中 \| EN]` 与指标卡片单键 **0ms 局内中英文无损切换**）、侧边栏与模型选择器冗余 Tooltip 抑制，以及基于 `node:sqlite` + `hermes_models.yaml` 的双语 `tok/s / TTFT / 压缩水位 / 费用` 胶囊 | [`theme-patch/core/daemon.mjs`](api_model_integration/theme-patch/core/daemon.mjs)<br>[`theme-patch/core/runtime.js`](api_model_integration/theme-patch/core/runtime.js) |
 | **部署安全性与可逆回滚** | 覆盖原厂文件难还原，安装目录残留备份易影响客户端自更新 | 增量 AST 修补 `app.asar` 与语言服务器，**原厂备份统一外置至 `~/.gemini/antigravity/patch-backups`**，内置 `deploy.mjs --check / --restore` 与批处理回滚原件防误删护栏 | [`scripts/deploy.mjs`](api_model_integration/scripts/deploy.mjs)<br>[`scripts/runtime-patch.mjs`](api_model_integration/scripts/runtime-patch.mjs) |
@@ -121,7 +121,7 @@ flowchart TD
         Router["请求分流器 (proxy.ts)"]
         Policy["5 档思考路由 & 400/422 降级学习缓存<br/>(reasoningPolicy.ts)"]
         CloudGuard["官方 Cloud Code 透传保护<br/>(thoughtSignature 400 重试 / 目录缓存)"]
-        Trans["多协议翻译层<br/>(OpenAI · Anthropic · Gemini Native + Long Decode)"]
+        Trans["多协议翻译层<br/>(OpenAI Chat & Responses · Anthropic · Gemini Native)"]
     end
 
     subgraph ThemeDaemon["可选 CDP 主题与遥测守护进程 (theme-patch)"]
@@ -155,10 +155,10 @@ flowchart TD
 2. **全厂商 4 层通用思考路由、全通道自愈降级与免重启热刷新（`src/hermes/reasoningPolicy.ts`、`src/proxy/customRequest.ts` & `src/customIpc.ts`）**
    - 保留 `Low / Medium / High / XHigh / Max` 五档与原生 `>` 二级折叠菜单（`formatCompactModelDisplayName` 严格将渠道短标签 `(<shortTag>)` 置于档位后缀之前以防破坏原生分组）。
    - **4 层优先级路由 + 全通道捕获**：建立 `运行时实测学习上限 > /models 声明 supportedEfforts > 静态先验（含 DeepSeek V4/Flash 等） > 原样透传` 路由，同时拦截 HTTP `400/422`、HTTP `200` SSE 首包 `chunk.error` 与非流式 JSON `error`；对脱敏泛 400（如 NVIDIA NIM `Invalid request`）执行受限 2 步保守试探降级，仅在收到有效模型输出后才写入 7 天 TTL 的 `runtime_effort_caps.json`。
-   - **配置变更免重启热刷新**：增删改模型、改名或切换思考档位后，通过 `markLocalCatalogFastRefresh()` + 回环 Connect RPC `GetAvailableModels(forceRefresh: true)`（单飞 + 尾随重跑锁）+ 同源 Hub 窗口 Redux 同步实现无感即时生效。
-3. **官方 Cloud Code 容错、前缀缓存加固与 Gemini 4 Long Decode（`src/proxy.ts`、`src/proxy/translators/` & `src/hermes/geminiNativeAdapter.ts`）**
-   - 切模型或历史消息触发 `thoughtSignature` HTTP 400 时，自动启用 `forceThoughtSignatureSentinel` 清理孤立思考碎片并改写首条 `functionCall` 为 `skip_thought_signature_validator` 重试；原生模型列表请求具备磁盘缓存 `last_native_catalog.json` 与断连新 socket 重试兜底。
-   - **Prompt Cache 命中率加固**：OpenAI 与 Anthropic 翻译器对缺失 `id` 的历史 `functionCall` 统一使用基于轮次索引、调用序号与规范化参数的 SHA-256 确定性 ID（`deriveDeterministicToolCallId`），消除每轮随机 ID 击穿前缀缓存；Anthropic 协议自动在 `tools` 末尾、`system` 块与最近 2 条非空消息尾部注入 `cache_control: { type: "ephemeral" }`（严格 ≤ 4 断点），若遇非标准兼容网关 HTTP 400/422 拒收则自动剥离并折叠回纯字符串重发一次。
+   - **配置变更免重启热刷新**：增删改模型、改名、切换思考档位或勾选原生 **`Orchestrator / Executor`** 角色后，通过 `markLocalCatalogFastRefresh()` + 回环 Connect RPC `GetAvailableModels(forceRefresh: true)`（单飞 + 尾随重跑锁）+ 渲染层 Mendel 实验标志（`orchestrator-model-roles`）与 Hub 窗口状态同步实现无感即时生效。
+3. **官方 Cloud Code 容错、前缀缓存加固与多协议翻译（`src/proxy.ts`、`src/proxy/translators/` & `src/hermes/geminiNativeAdapter.ts`）**
+   - 切模型或历史消息触发 Gemini `thoughtSignature` 或 Claude `thinking` 签名校验 HTTP 400 时，分别启用 `forceThoughtSignatureSentinel` 或按会话剥离失效思考块并降级重试；原生模型列表请求具备磁盘缓存 `last_native_catalog.json` 与断连新 socket 重试兜底，并支持在 `/v1internal:listExperiments` 中无损合入自定义模型原生角色。
+   - **OpenAI Responses API 与 Prompt Cache 加固**：新增 `responses.ts` 实现 `/v1/responses` 全双工 SSE/非流式翻译与工具调用回退去重；OpenAI 与 Anthropic 翻译器统一使用确定性工具调用 ID（`deriveDeterministicToolCallId`）与键序稳定序列化（`stableSerialize`）稳固前缀缓存命中率；Anthropic 协议自动注入 `cache_control` 断点（严格 ≤ 4 断点）并在网关拒收时自动降级重发。
    - 针对 Gemini 3.6+/4 自动清理废弃的 `temperature / topP / topK`，并在 `finishReason: CONTINUATION` 时通过 `continuationToken` 执行多跳长输出续传并合并 Token 用量；OpenAI 思考模型耗尽 `max_tokens` 时正确透传 `MAX_TOKENS` 防止空输出静默失败。
 4. **内置浏览器 Chrome 风格网页翻译与 CDP 液态玻璃主题（`src/browserTranslate.ts`、`src/desktop.ts` & `theme-patch/`）**
    - `browserTranslate.ts` 在独立隔离世界（`TRANSLATE_ISOLATED_WORLD_ID = 9942`）运行无损 DOM 翻译，默认整页替换（`replace`）并支持 0ms 还原原文与双语对照；主进程 `net.fetch` 走系统代理绕过 CSP/CORS，默认 Google 翻译批量 POST 优先并在异常时无缝回退 Bing 翻译；渲染层在地址栏最右侧原生嵌入 `G文` 图标、提供右键菜单与 `Alt+T` / `Alt+Shift+T` 快捷键，且在 AI 浏览器子代理接管标签页时自动静默。
@@ -196,8 +196,8 @@ antigravity-api-patch/
     │   │   ├── reasoningPolicy.ts                     # 4 层通用思考路由与全通道 400 降级学习缓存
     │   │   ├── geminiNativeAdapter.ts                 # Vertex Express / AI Studio 规范化与 Gemini 4 Long Decode 续传
     │   │   └── anthropicAdapter.ts                    # Claude 4.6+ / MiniMax M3 自适应思考适配
-    │   ├── proxy/                                     # 代理子系统（customRequest、requestOptions、translators/{openai,anthropic,google}）
-    │   └── __tests__/                                 # 46 组 Vitest 单元与夹具部署测试（1,207 passed）
+    │   ├── proxy/                                     # 代理子系统（customRequest、requestOptions、modelCatalog、translators/{openai,responses,anthropic,google}）
+    │   └── __tests__/                                 # 49 组 Vitest 单元与夹具部署测试（1,251 passed）
     ├── dist/                                          # 与 src/ 严格同步的预编译 JS 产物（CI 自动校验一致性）
     ├── scripts/                                       # deploy.mjs / runtime-patch.mjs / doctor.mjs / update-preflight.mjs
     ├── docs/                                          # compatibility / configuration / providers / feature-parity 专题文档

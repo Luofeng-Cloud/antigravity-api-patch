@@ -999,4 +999,58 @@ describe('mapOpenAIChunkToGemini', () => {
     expect(first.messages[2].tool_call_id).toBe(firstCalls[0].id);
     expect(first.messages[3].tool_call_id).toBe(firstCalls[1].id);
   });
+
+  it('uses max_completion_tokens for GPT-6+ series and stable-serializes tool arguments', () => {
+    const firstTurn = mapGeminiToOpenAI(
+      {
+        contents: [
+          {
+            role: 'model',
+            parts: [{ functionCall: { name: 'search', id: 'c1', args: { z: 2, a: 1, nested: { y: true, x: false } } } }],
+          },
+          { role: 'user', parts: [{ functionResponse: { name: 'search', id: 'c1', response: { ok: true } } }] },
+        ],
+        generationConfig: { maxOutputTokens: 8192 },
+      },
+      'gpt-6.3-astra',
+    );
+    const reorderedTurn = mapGeminiToOpenAI(
+      {
+        contents: [
+          {
+            role: 'model',
+            parts: [{ functionCall: { name: 'search', id: 'c1', args: { a: 1, nested: { x: false, y: true }, z: 2 } } }],
+          },
+          { role: 'user', parts: [{ functionResponse: { name: 'search', id: 'c1', response: { ok: true } } }] },
+        ],
+        generationConfig: { maxOutputTokens: 8192 },
+      },
+      'gpt-6.3-astra',
+    );
+    expect(firstTurn.max_completion_tokens).toBe(8192);
+    expect(firstTurn.max_tokens).toBeUndefined();
+    expect(firstTurn.messages[0].tool_calls![0].function.arguments).toBe(
+      reorderedTurn.messages[0].tool_calls![0].function.arguments,
+    );
+  });
+
+  it('preserves cachedContentTokenCount from OpenAI prompt_tokens_details and DeepSeek prompt_cache_hit_tokens', () => {
+    const openaiCached = mapOpenAIToGemini(
+      {
+        choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110, prompt_tokens_details: { cached_tokens: 80 } },
+      },
+      'gpt-5.4',
+    );
+    expect(openaiCached.usageMetadata?.cachedContentTokenCount).toBe(80);
+
+    const deepseekCached = mapOpenAIToGemini(
+      {
+        choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 120, completion_tokens: 15, total_tokens: 135, prompt_cache_hit_tokens: 96 },
+      },
+      'deepseek-flash',
+    );
+    expect(deepseekCached.usageMetadata?.cachedContentTokenCount).toBe(96);
+  });
 });

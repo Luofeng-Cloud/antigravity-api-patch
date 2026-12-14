@@ -4,7 +4,7 @@
  * `hermes_cli/config_providers.py`, `hermes_cli/runtime_provider.py`).
  */
 
-export type ApiFormat = 'openai' | 'anthropic' | 'google';
+export type ApiFormat = 'openai' | 'anthropic' | 'google' | 'responses';
 export type HermesApiMode = 'chat_completions' | 'anthropic_messages' | 'codex_responses' | 'gemini_native';
 export type ThinkingLevelKey = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -435,12 +435,16 @@ export function detectApiModeForUrl(baseUrl: string): HermesApiMode | undefined 
   if (hostname === 'api.kimi.com' && trimmed.includes('/coding')) {
     return 'anthropic_messages';
   }
+  if (pathname.endsWith('/responses') || pathname.endsWith('/codex') || pathname.includes('/backend-api/codex')) {
+    return 'codex_responses';
+  }
   return undefined;
 }
 
 export function apiModeToFormat(apiMode?: HermesApiMode): ApiFormat {
   if (apiMode === 'gemini_native') return 'google';
   if (apiMode === 'anthropic_messages') return 'anthropic';
+  if (apiMode === 'codex_responses') return 'responses';
   return 'openai';
 }
 

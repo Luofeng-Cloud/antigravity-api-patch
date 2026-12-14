@@ -103,4 +103,34 @@ describe('bounded proxy diagnostics', () => {
     request.finish({ outcome: 'cancelled' });
     expect(getDiagnostics()).toMatchObject({ active: 0, requests: [] });
   });
+
+  it('tracks DeepSeek prompt_cache_hit_tokens and OpenAI Responses cached input tokens', () => {
+    const deepseekReq = beginDiagnosticRequest({ model: 'models/deepseek', provider: 'deepseek', stream: true });
+    deepseekReq.observe(
+      { usage: { prompt_tokens: 200, completion_tokens: 20, prompt_cache_hit_tokens: 150 } },
+      'openai',
+    );
+    deepseekReq.finish({ outcome: 'succeeded', status: 200 });
+    expect(getDiagnostics().requests[0]).toMatchObject({
+      inputTokens: 200,
+      outputTokens: 20,
+      cachedTokens: 150,
+    });
+
+    const responsesReq = beginDiagnosticRequest({ model: 'models/codex', provider: 'openai', stream: true });
+    responsesReq.observe(
+      {
+        response: {
+          usage: { input_tokens: 300, output_tokens: 45, input_tokens_details: { cached_tokens: 240 } },
+        },
+      },
+      'responses',
+    );
+    responsesReq.finish({ outcome: 'succeeded', status: 200 });
+    expect(getDiagnostics().requests[0]).toMatchObject({
+      inputTokens: 300,
+      outputTokens: 45,
+      cachedTokens: 240,
+    });
+  });
 });

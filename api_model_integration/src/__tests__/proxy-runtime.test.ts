@@ -1629,6 +1629,15 @@ describe('provider and configuration contracts', () => {
     expect(getProviderHeaders('anthropic', '')['anthropic-version']).toBe('2023-06-01');
     expect(getProviderHeaders('openrouter', 'key').Authorization).toBe('Bearer key');
     expect(getProviderHeaders('gemini', 'AQ.key', 'google')['x-goog-api-key']).toBe('AQ.key');
+    expect(
+      getProviderHeaders('custom', 'key', 'responses', 'https://chatgpt.com/backend-api/codex').originator,
+    ).toBe('codex_cli_rs');
+    expect(
+      getProviderHeaders('custom', 'key', 'responses', 'https://chatgpt.com/backend-api/codex')['User-Agent'],
+    ).toBe('codex_cli_rs/0.50.0');
+    expect(getProviderHeaders('openai', 'key', 'responses', 'https://api.openai.com/v1').originator).toBeUndefined();
+    expect(getProviderHeaders('openai', 'key', 'responses', 'https://api.openai.com/v1')['User-Agent']).toBeUndefined();
+    expect(getProviderHeaders('custom', 'key', 'openai').originator).toBeUndefined();
   });
 
   it('normalizes paths and switches native Gemini methods without double slash or duplicate model segments', () => {
@@ -1858,5 +1867,163 @@ describe('provider and configuration contracts', () => {
     expect(JSON.stringify(seenPayloads[0])).toContain('cache_control');
     expect(seenPayloads[1].system).toBe('System rules');
     expect(JSON.stringify(seenPayloads[1])).not.toContain('cache_control');
+  });
+
+  it('recovers and caches stream_options and temperature 400 degradations without injecting prompt_cache_key on OpenAI Chat Completions', async () => {
+    clearDiagnostics();
+    const seenPayloads: Record<string, unknown>[] = [];
+    const upstream = await serve(async (req, res) => {
+      const payload = await body(req);
+      seenPayloads.push(payload);
+      if (payload.stream_options !== undefined) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unknown parameter: stream_options.include_usage' } }));
+        return;
+      }
+      if (payload.temperature !== undefined) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unsupported parameter: temperature is not supported' } }));
+        return;
+      }
+      res.setHeader('Content-Type', 'text/event-stream');
+      sse(res, { choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] });
+      sse(res, {
+        choices: [],
+        usage: { prompt_tokens: 80, completion_tokens: 5, total_tokens: 85, prompt_cache_hit_tokens: 64 },
+      });
+      sse(res, '[DONE]');
+      res.end();
+    });
+    const chatModel = model(upstream, { provider: 'deepseek', apiFormat: 'openai', maxRetries: 0 });
+    const url = await serve((_req, res) => {
+      void runCustomModelRequest(
+        res,
+        chatModel,
+        {
+          labels: { cascade_id: 'conv-cache-test' },
+          contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+        } as GeminiBody,
+        true,
+        [chatModel],
+        false,
+      );
+    });
+
+    const first = await fetch(url);
+    expect(first.status).toBe(200);
+    await first.text();
+    expect(seenPayloads).toHaveLength(3);
+    expect(seenPayloads[0].prompt_cache_key).toBeUndefined();
+    expect(seenPayloads[0].stream_options).toEqual({ include_usage: true });
+    expect(seenPayloads[1].stream_options).toBeUndefined();
+    expect(seenPayloads[2].temperature).toBeUndefined();
+    expect(getDiagnostics().requests[0]).toMatchObject({ inputTokens: 80, outputTokens: 5, cachedTokens: 64 });
+
+    // Turn 2 hits the cached compatibility flags immediately without any 400 round-trips.
+    const second = await fetch(url);
+    expect(second.status).toBe(200);
+    await second.text();
+    expect(seenPayloads).toHaveLength(4);
+    expect(seenPayloads[3].stream_options).toBeUndefined();
+    expect(seenPayloads[3].temperature).toBeUndefined();
+  });
+
+  it('injects prompt_cache_key on Responses without prompt_cache_retention, caches 400 fallback, and validates tool JSON', async () => {
+    clearDiagnostics();
+    const seenPayloads: Record<string, unknown>[] = [];
+    let emitMalformedTool = false;
+    const upstream = await serve(async (req, res) => {
+      const payload = await body(req);
+      seenPayloads.push(payload);
+      if (payload.prompt_cache_key !== undefined) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unsupported parameter: prompt_cache_key' } }));
+        return;
+      }
+      res.setHeader('Content-Type', 'text/event-stream');
+      if (emitMalformedTool) {
+        sse(res, {
+          type: 'response.completed',
+          response: {
+            id: 'resp_bad',
+            status: 'completed',
+            output: [{ type: 'function_call', call_id: 'c_bad', name: 'read_file', arguments: '{"path":' }],
+            usage: { input_tokens: 20, output_tokens: 5 },
+          },
+        });
+      } else {
+        sse(res, { type: 'response.output_text.delta', delta: 'hello' });
+        sse(res, {
+          type: 'response.completed',
+          response: {
+            id: 'resp_ok',
+            status: 'completed',
+            output: [],
+            usage: { input_tokens: 100, output_tokens: 12, input_tokens_details: { cached_tokens: 80 } },
+          },
+        });
+      }
+      res.end();
+    });
+    const respModel = model(upstream, { provider: 'openai', apiFormat: 'responses', maxRetries: 0 });
+    const url = await serve((_req, res) => {
+      void runCustomModelRequest(
+        res,
+        respModel,
+        {
+          labels: { cascade_id: 'resp-conv-1' },
+          contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+        } as GeminiBody,
+        true,
+        [respModel],
+        false,
+      );
+    });
+
+    const first = await fetch(url);
+    expect(first.status).toBe(200);
+    expect(await first.text()).toContain('hello');
+    expect(seenPayloads).toHaveLength(2);
+    expect(typeof seenPayloads[0].prompt_cache_key).toBe('string');
+    expect(seenPayloads[0].prompt_cache_retention).toBeUndefined();
+    expect(seenPayloads[1].prompt_cache_key).toBeUndefined();
+    expect(getDiagnostics().requests[0]).toMatchObject({ inputTokens: 100, outputTokens: 12, cachedTokens: 80 });
+
+    // Second turn skips prompt_cache_key via compatibility cache and catches truncated tool JSON.
+    emitMalformedTool = true;
+    const second = await fetch(url);
+    expect(second.status).toBe(502);
+    expect(seenPayloads).toHaveLength(3);
+    expect(seenPayloads[2].prompt_cache_key).toBeUndefined();
+  });
+
+  it('overrides default max_output_tokens with model.maxOutputTokens and strips temperature when Responses reasoning is active', () => {
+    const translated = translateRequest(
+      'openai',
+      { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+      'gpt-6.3-astra',
+      'responses',
+    ) as Record<string, unknown>;
+    expect(translated.max_output_tokens).toBe(4000);
+    expect(translated.temperature).toBe(0.7);
+
+    const configured = model('https://api.openai.com/v1', {
+      provider: 'openai',
+      apiFormat: 'responses',
+      maxOutputTokens: 131072,
+      reasoningEffort: 'high',
+    });
+    const applied = applyRequestOptions(translated, configured, 'responses', true);
+    expect(applied.max_output_tokens).toBe(131072);
+    expect(applied.reasoning).toEqual({ effort: 'high' });
+    expect(applied.temperature).toBeUndefined();
+    expect(
+      getProviderUrl(
+        'https://chatgpt.com/backend-api/codex',
+        'gpt-6.3-astra',
+        true,
+        getTranslator('openai', 'responses', 'https://chatgpt.com/backend-api/codex'),
+      ),
+    ).toBe('https://chatgpt.com/backend-api/codex/responses');
   });
 });

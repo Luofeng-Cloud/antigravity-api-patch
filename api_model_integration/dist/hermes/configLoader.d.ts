@@ -4,6 +4,7 @@
  * Zero runtime dependency on Hermes Agent installation or Python.
  */
 import type { CustomModel } from '../proxy';
+import type { NativeModelRole } from '../proxy/modelCatalog';
 import { type ApiFormat, type HermesApiMode, type ThinkingLevelKey } from './providerRegistry';
 export interface RedactedHermesModel {
     name: string;
@@ -26,6 +27,7 @@ export interface RedactedHermesModel {
     supportsThinking?: boolean;
     supportsVision?: boolean;
     hasApiKey: boolean;
+    nativeRoles?: NativeModelRole[];
     source: 'model' | 'providers' | 'custom_providers';
 }
 export interface HermesConfigSnapshot {

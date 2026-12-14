@@ -46,6 +46,9 @@ exports.setLanguageServerPortResolver = setLanguageServerPortResolver;
 exports.getDataDirectory = getDataDirectory;
 exports.getHermesConfigSnapshot = getHermesConfigSnapshot;
 exports.loadCustomModels = loadCustomModels;
+exports.classifyCloudCodeSignatureError = classifyCloudCodeSignatureError;
+exports.rewriteAnthropicThinkingSignatures = rewriteAnthropicThinkingSignatures;
+exports.ensureCloudCodeFunctionCallSignatures = ensureCloudCodeFunctionCallSignatures;
 exports.startProxy = startProxy;
 exports.stopProxy = stopProxy;
 exports.getProxyPort = getProxyPort;
@@ -65,6 +68,8 @@ const DEFAULT_SHUTDOWN_GRACE_MS = 1500;
 let shutdownGraceMs = DEFAULT_SHUTDOWN_GRACE_MS;
 let cloudCodeRouting;
 let lastNativeCloudCodeCatalog;
+let lastOrchestratorRoleLog = '';
+let warnedMissingOrchestratorRoleFlag = false;
 let localCatalogFastRefreshUntil = 0;
 const upstreamRequests = new Set();
 /**
@@ -506,6 +511,127 @@ function forwardCloudCodeCatalog(req, res, body, targetUrl, retriedTransport = f
         googleReq.write(body);
     googleReq.end();
 }
+/**
+ * Catalog IDs of enabled models that opted into the native Orchestrator/Executor
+ * role pickers. Allocation is skipped entirely while no enabled model opts in,
+ * because the language server polls `/v1internal:listExperiments` continuously.
+ */
+function optedInOrchestratorRoleIds() {
+    const models = loadCustomModels();
+    if (!models.some((model) => model.enabled !== false && Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0)) {
+        return { orchestrators: [], executors: [] };
+    }
+    return (0, modelCatalog_1.collectOptedInOrchestratorRoleIds)(models, modelIdentities(models));
+}
+function decodeExperimentsBody(rawBody, encodingHeader) {
+    const encoding = Array.isArray(encodingHeader) ? encodingHeader.join(',') : String(encodingHeader || '');
+    const normalized = encoding.trim().toLowerCase();
+    if (!normalized || normalized === 'identity')
+        return rawBody;
+    try {
+        // Lazily load zlib so existing vm-based proxy tests without zlib stubs stay unaffected.
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+        const zlib = require('zlib');
+        if (normalized === 'gzip' || normalized === 'x-gzip')
+            return zlib.gunzipSync(rawBody);
+        if (normalized === 'deflate')
+            return zlib.inflateSync(rawBody);
+        if (normalized === 'br' && typeof zlib.brotliDecompressSync === 'function') {
+            return zlib.brotliDecompressSync(rawBody);
+        }
+    }
+    catch {
+        return undefined;
+    }
+    return undefined;
+}
+/** Forward `/v1internal:listExperiments` and append opted-in catalog IDs to `orchestrator-model-roles` only. */
+function forwardCloudCodeExperiments(req, res, body, targetUrl, roleIds) {
+    const parsedUrl = new URL(req.url, targetUrl);
+    const fwdHeaders = forwardingHeaders(req.headers);
+    fwdHeaders['host'] = parsedUrl.host;
+    fwdHeaders['content-length'] = String(body.length);
+    delete fwdHeaders['accept-encoding'];
+    let responded = false;
+    const fail = (status, message) => {
+        if (responded || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed)
+            return;
+        responded = true;
+        if (res.headersSent) {
+            res.destroy();
+            return;
+        }
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message } }));
+    };
+    const googleReq = https.request(parsedUrl, { method: req.method, headers: fwdHeaders }, (googleRes) => {
+        const chunks = [];
+        let length = 0;
+        let overflow = false;
+        googleRes.on('data', (chunk) => {
+            if (overflow)
+                return;
+            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            length += bytes.length;
+            if (length > 8 * 1024 * 1024) {
+                overflow = true;
+                fail(502, 'Upstream experiments response exceeded 8 MB');
+                googleReq.destroy();
+                return;
+            }
+            chunks.push(bytes);
+        });
+        googleRes.on('error', () => fail(502, 'Upstream experiments response error'));
+        googleRes.on('aborted', () => fail(502, 'Upstream experiments response aborted'));
+        googleRes.on('end', () => {
+            if (overflow || responded || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) {
+                return;
+            }
+            responded = true;
+            const rawBody = Buffer.concat(chunks);
+            const resHeaders = forwardingHeaders(googleRes.headers);
+            let outBody = rawBody;
+            resHeaders['content-length'] = String(rawBody.length);
+            if (googleRes.statusCode && googleRes.statusCode >= 200 && googleRes.statusCode < 300) {
+                const decoded = decodeExperimentsBody(rawBody, googleRes.headers['content-encoding']);
+                if (decoded) {
+                    try {
+                        const parsed = JSON.parse(decoded.toString('utf8'));
+                        const merged = (0, modelCatalog_1.mergeOrchestratorModelRoles)(parsed, roleIds);
+                        if (merged.changed) {
+                            outBody = Buffer.from(JSON.stringify(merged.payload), 'utf8');
+                            delete resHeaders['content-encoding'];
+                            resHeaders['content-length'] = String(outBody.length);
+                            const signature = `${roleIds.orchestrators.join(',')}|${roleIds.executors.join(',')}`;
+                            if (signature !== lastOrchestratorRoleLog) {
+                                lastOrchestratorRoleLog = signature;
+                                electron_log_1.default.info(`[Proxy] Added native role IDs: orchestrators=${roleIds.orchestrators.join(',') || '-'} executors=${roleIds.executors.join(',') || '-'}`);
+                            }
+                        }
+                        else if (!warnedMissingOrchestratorRoleFlag) {
+                            warnedMissingOrchestratorRoleFlag = true;
+                            electron_log_1.default.warn('[Proxy] listExperiments did not expose the orchestrator-model-roles flag; custom models stay out of the role pickers.');
+                        }
+                    }
+                    catch {
+                        /* Malformed or non-JSON upstream responses pass through unchanged. */
+                    }
+                }
+            }
+            res.writeHead(googleRes.statusCode || 502, resHeaders);
+            res.end(outBody);
+        });
+    });
+    googleReq.setTimeout(30000, () => {
+        fail(502, 'Upstream experiments request timed out');
+        googleReq.destroy();
+    });
+    googleReq.on('error', (error) => fail(502, error.message));
+    trackUpstream(googleReq);
+    if (body.length > 0)
+        googleReq.write(body);
+    googleReq.end();
+}
 function proxyToGoogle(req, res, reqBody, nativeSubagent) {
     const generation = req.url.includes('generateContent') || req.url.includes('streamGenerateContent');
     const cloudCode = req.url.includes('v1internal') || req.url.includes('daily-cloudcode');
@@ -534,17 +660,326 @@ function proxyToGoogle(req, res, reqBody, nativeSubagent) {
         .finally(() => res.off('close', cancel));
 }
 const CLOUD_CODE_SIGNATURE_SENTINEL = 'skip_thought_signature_validator';
+const ANTHROPIC_OMITTED_THINKING_PLACEHOLDER = '[thinking omitted]';
+const ANTHROPIC_STRIP_SESSION_LIMIT = 256;
+const anthropicStripThinkingSessions = new Map();
+const ANTHROPIC_INVALID_THINKING_SIGNATURE_RE = /invalid\s+[`'"]?signature[`'"]?\s+in\s+[`'"]?(?:redacted_)?thinking[`'"]?\s+block/i;
+const ANTHROPIC_THINKING_UNMODIFIED_RE = /[`'"]?(?:redacted_)?thinking[`'"]?(?:\s+or\s+[`'"]?redacted_thinking[`'"]?)?\s+blocks?\s+(?:in\s+the\s+latest\s+assistant\s+message\s+)?(?:cannot\s+be\s+modified|must\s+remain\s+unmodified)/i;
+const ANTHROPIC_EXPECTED_THINKING_RE = /expected\s+[`'"]?thinking[`'"]?\s+or\s+[`'"]?redacted_thinking[`'"]?,\s+but\s+found\s+[`'"]?(?:tool_use|text)[`'"]?/i;
+function extractCloudCodeModelName(parsed) {
+    const reqObj = parsed.request && typeof parsed.request === 'object' && !Array.isArray(parsed.request)
+        ? parsed.request
+        : undefined;
+    for (const candidate of [
+        parsed.model,
+        parsed.modelId,
+        parsed.model_id,
+        reqObj?.model,
+        reqObj?.modelId,
+        reqObj?.model_id,
+    ]) {
+        if (typeof candidate === 'string' && candidate.trim())
+            return candidate.trim();
+    }
+    return '';
+}
+function isCloudCodeClaudeModel(modelName) {
+    return /(?:claude|anthropic|fable)/i.test(modelName);
+}
+function deriveCloudCodeSessionKey(parsed) {
+    const reqObj = parsed.request && typeof parsed.request === 'object' && !Array.isArray(parsed.request)
+        ? parsed.request
+        : parsed;
+    for (const candidate of [
+        parsed.conversationId,
+        parsed.sessionId,
+        parsed.sessionID,
+        reqObj.conversationId,
+        reqObj.sessionId,
+        reqObj.sessionID,
+    ]) {
+        if (typeof candidate === 'string' && candidate.trim()) {
+            return `sid:${candidate.trim()}`;
+        }
+    }
+    const contents = Array.isArray(reqObj.contents) ? reqObj.contents : undefined;
+    if (contents && contents.length > 0) {
+        const firstUser = contents.find((entry) => entry && typeof entry === 'object' && entry.role === 'user');
+        const seed = firstUser ?? contents[0];
+        if (seed && typeof seed === 'object') {
+            const digest = (0, crypto_1.createHash)('sha256').update(JSON.stringify(seed).slice(0, 4096)).digest('hex').slice(0, 24);
+            return `prefix:${digest}`;
+        }
+    }
+    const messages = Array.isArray(reqObj.messages)
+        ? reqObj.messages
+        : Array.isArray(parsed.messages)
+            ? parsed.messages
+            : undefined;
+    if (messages && messages.length > 0) {
+        const firstUser = messages.find((entry) => entry && typeof entry === 'object' && entry.role === 'user');
+        const seed = firstUser ?? messages[0];
+        if (seed && typeof seed === 'object') {
+            const digest = (0, crypto_1.createHash)('sha256').update(JSON.stringify(seed).slice(0, 4096)).digest('hex').slice(0, 24);
+            return `prefix:${digest}`;
+        }
+    }
+    return undefined;
+}
+function markAnthropicStripSession(sessionKey) {
+    anthropicStripThinkingSessions.delete(sessionKey);
+    anthropicStripThinkingSessions.set(sessionKey, Date.now());
+    while (anthropicStripThinkingSessions.size > ANTHROPIC_STRIP_SESSION_LIMIT) {
+        const oldest = anthropicStripThinkingSessions.keys().next().value;
+        if (oldest === undefined)
+            break;
+        anthropicStripThinkingSessions.delete(oldest);
+    }
+}
+function hasAnthropicStripSession(sessionKey) {
+    if (!anthropicStripThinkingSessions.has(sessionKey))
+        return false;
+    anthropicStripThinkingSessions.delete(sessionKey);
+    anthropicStripThinkingSessions.set(sessionKey, Date.now());
+    return true;
+}
+function classifyCloudCodeSignatureError(status, bodyText) {
+    if (status !== 400 || !bodyText)
+        return null;
+    if (ANTHROPIC_INVALID_THINKING_SIGNATURE_RE.test(bodyText) ||
+        ANTHROPIC_THINKING_UNMODIFIED_RE.test(bodyText) ||
+        ANTHROPIC_EXPECTED_THINKING_RE.test(bodyText) ||
+        (/\bredacted_thinking\b/i.test(bodyText) && /\bsignature\b/i.test(bodyText)) ||
+        (/messages\.\d+\.content\.\d+/i.test(bodyText) && /\bthinking\b/i.test(bodyText) && /\bsignature\b/i.test(bodyText))) {
+        return 'anthropic';
+    }
+    if (/thought[_\s-]*signature/i.test(bodyText)) {
+        return 'gemini';
+    }
+    return null;
+}
+function disableThinkingConfigOnPayload(root) {
+    let removed = false;
+    const targets = [root];
+    if (root.request && typeof root.request === 'object' && !Array.isArray(root.request)) {
+        targets.push(root.request);
+    }
+    for (const target of targets) {
+        if ('thinking' in target && target.thinking !== undefined) {
+            delete target.thinking;
+            removed = true;
+        }
+        const genConfig = target.generationConfig;
+        if (genConfig && typeof genConfig === 'object' && !Array.isArray(genConfig)) {
+            const cfg = genConfig;
+            if ('thinkingConfig' in cfg && cfg.thinkingConfig !== undefined) {
+                delete cfg.thinkingConfig;
+                removed = true;
+            }
+        }
+    }
+    return removed;
+}
 /**
- * Ensure every model turn with functionCall parts in a Cloud Code payload has
+ * Strip Anthropic/Claude thinking blocks and thought signatures from a cloned
+ * request payload without ever writing Gemini's `skip_thought_signature_validator`
+ * sentinel. Supports both Cloud Code `contents[].parts[]` envelopes and native
+ * Anthropic `messages[].content[]` payloads.
+ */
+function rewriteAnthropicThinkingSignatures(payload, options = {}) {
+    const scope = options.scope ?? 'all';
+    const disableThinkingIfTailMissing = options.disableThinkingIfTailMissing === true;
+    const cloned = JSON.parse(JSON.stringify(payload));
+    let changed = false;
+    let strippedCount = 0;
+    let disabledThinking = false;
+    let strippedInActiveToolChain = false;
+    let tailToolTurnMissingThinking = false;
+    const reqNode = cloned.request && typeof cloned.request === 'object' && !Array.isArray(cloned.request)
+        ? cloned.request
+        : cloned;
+    // 1. Cloud Code Gemini-wrapped envelope (`request.contents[].parts[]` or `contents[].parts[]`)
+    if (Array.isArray(reqNode.contents)) {
+        const contents = reqNode.contents;
+        let lastRealUserIdx = -1;
+        for (let i = contents.length - 1; i >= 0; i--) {
+            const entry = contents[i];
+            if (!entry || typeof entry !== 'object' || entry.role !== 'user')
+                continue;
+            const parts = Array.isArray(entry.parts) ? entry.parts : [];
+            const isPureFunctionResponse = parts.length > 0 &&
+                parts.every((p) => p && typeof p === 'object' && Boolean(p.functionResponse));
+            if (!isPureFunctionResponse) {
+                lastRealUserIdx = i;
+                break;
+            }
+        }
+        const tailStart = lastRealUserIdx + 1;
+        let hasActiveToolChain = false;
+        for (let i = tailStart; i < contents.length; i++) {
+            const entry = contents[i];
+            if (!entry || typeof entry !== 'object' || entry.role !== 'model' || !Array.isArray(entry.parts))
+                continue;
+            const hasCall = entry.parts.some((p) => p && typeof p === 'object' && Boolean(p.functionCall));
+            if (hasCall) {
+                hasActiveToolChain = true;
+                const hasThought = entry.parts.some((p) => p && typeof p === 'object' && p.thought === true);
+                if (!hasThought)
+                    tailToolTurnMissingThinking = true;
+            }
+        }
+        for (let i = 0; i < contents.length; i++) {
+            const entry = contents[i];
+            if (!entry || typeof entry !== 'object' || entry.role !== 'model' || !Array.isArray(entry.parts))
+                continue;
+            if (scope === 'completed_only' && i >= lastRealUserIdx)
+                continue;
+            if (entry.parts.length === 0)
+                continue;
+            let entryChanged = false;
+            const newParts = [];
+            for (const rawPart of entry.parts) {
+                if (!rawPart || typeof rawPart !== 'object') {
+                    newParts.push(rawPart);
+                    continue;
+                }
+                const part = rawPart;
+                if (part.thought === true) {
+                    strippedCount += 1;
+                    entryChanged = true;
+                    continue;
+                }
+                if ('thoughtSignature' in part || 'thought_signature' in part) {
+                    const copy = { ...part };
+                    delete copy.thoughtSignature;
+                    delete copy.thought_signature;
+                    strippedCount += 1;
+                    entryChanged = true;
+                    newParts.push(copy);
+                    continue;
+                }
+                newParts.push(part);
+            }
+            if (entryChanged) {
+                if (newParts.length === 0) {
+                    newParts.push({ text: ANTHROPIC_OMITTED_THINKING_PLACEHOLDER });
+                }
+                entry.parts = newParts;
+                changed = true;
+                if (i >= tailStart && hasActiveToolChain) {
+                    strippedInActiveToolChain = true;
+                }
+            }
+        }
+    }
+    // 2. Native Anthropic Messages format (`messages[].content[]` or `request.messages[].content[]`)
+    const msgContainer = Array.isArray(reqNode.messages)
+        ? reqNode
+        : Array.isArray(cloned.messages)
+            ? cloned
+            : undefined;
+    if (msgContainer && Array.isArray(msgContainer.messages)) {
+        const messages = msgContainer.messages;
+        let lastRealUserIdx = -1;
+        for (let i = messages.length - 1; i >= 0; i--) {
+            const entry = messages[i];
+            if (!entry || typeof entry !== 'object' || entry.role !== 'user')
+                continue;
+            const content = entry.content;
+            const isPureToolResult = Array.isArray(content) &&
+                content.length > 0 &&
+                content.every((b) => b && typeof b === 'object' && b.type === 'tool_result');
+            if (!isPureToolResult) {
+                lastRealUserIdx = i;
+                break;
+            }
+        }
+        const tailStart = lastRealUserIdx + 1;
+        let hasActiveToolChain = false;
+        for (let i = tailStart; i < messages.length; i++) {
+            const entry = messages[i];
+            if (!entry || typeof entry !== 'object' || entry.role !== 'assistant' || !Array.isArray(entry.content))
+                continue;
+            const hasToolUse = entry.content.some((b) => b && typeof b === 'object' && b.type === 'tool_use');
+            if (hasToolUse) {
+                hasActiveToolChain = true;
+                const first = entry.content[0];
+                const startsWithThinking = Boolean(first && typeof first === 'object' && (first.type === 'thinking' || first.type === 'redacted_thinking'));
+                if (!startsWithThinking)
+                    tailToolTurnMissingThinking = true;
+            }
+        }
+        for (let i = 0; i < messages.length; i++) {
+            const entry = messages[i];
+            if (!entry || typeof entry !== 'object' || entry.role !== 'assistant' || !Array.isArray(entry.content))
+                continue;
+            if (scope === 'completed_only' && i >= lastRealUserIdx)
+                continue;
+            if (entry.content.length === 0)
+                continue;
+            let entryChanged = false;
+            const newBlocks = [];
+            for (const rawBlock of entry.content) {
+                if (!rawBlock || typeof rawBlock !== 'object') {
+                    newBlocks.push(rawBlock);
+                    continue;
+                }
+                const block = rawBlock;
+                if (block.type === 'thinking' || block.type === 'redacted_thinking') {
+                    strippedCount += 1;
+                    entryChanged = true;
+                    continue;
+                }
+                newBlocks.push(block);
+            }
+            if (entryChanged) {
+                if (newBlocks.length === 0) {
+                    newBlocks.push({ type: 'text', text: ANTHROPIC_OMITTED_THINKING_PLACEHOLDER });
+                }
+                entry.content = newBlocks;
+                changed = true;
+                if (i >= tailStart && hasActiveToolChain) {
+                    strippedInActiveToolChain = true;
+                }
+            }
+        }
+    }
+    if ((scope === 'all' && strippedInActiveToolChain) ||
+        (disableThinkingIfTailMissing && tailToolTurnMissingThinking)) {
+        if (disableThinkingConfigOnPayload(cloned)) {
+            disabledThinking = true;
+            changed = true;
+        }
+    }
+    return {
+        payload: changed ? cloned : payload,
+        changed,
+        strippedCount,
+        disabledThinking,
+    };
+}
+/**
+ * Ensure every model turn with functionCall parts in a Gemini Cloud Code payload has
  * at least one thoughtSignature. Genuine signatures are preserved untouched so
  * native multi-turn tool loops never lose their reasoning context; only
  * unsigned tool turns (e.g. replayed from an OpenAI/Anthropic model) receive
  * the skip sentinel on their first functionCall part.
+ *
+ * Native Claude requests routed through Cloud Code MUST NOT be stamped with
+ * Gemini's `skip_thought_signature_validator` sentinel — Claude attaches its
+ * cryptographic signature to `thought: true` parts rather than `functionCall`
+ * parts, and Cloud Code forwarding that sentinel to Anthropic/Vertex triggers
+ * HTTP 400 `Invalid \`signature\` in \`thinking\` block`.
  */
 function ensureCloudCodeFunctionCallSignatures(reqBody) {
     try {
         const parsed = JSON.parse(reqBody.toString('utf8'));
-        const reqObj = (parsed && typeof parsed === 'object' ? (parsed.request || parsed) : null);
+        if (!parsed || typeof parsed !== 'object')
+            return reqBody;
+        const modelName = extractCloudCodeModelName(parsed);
+        if (modelName && isCloudCodeClaudeModel(modelName))
+            return reqBody;
+        const reqObj = (parsed.request && typeof parsed.request === 'object' ? parsed.request : parsed);
         if (!reqObj || !Array.isArray(reqObj.contents))
             return reqBody;
         let changed = false;
@@ -560,6 +995,16 @@ function ensureCloudCodeFunctionCallSignatures(reqBody) {
             const hasSig = callParts.some((p) => (typeof p.thoughtSignature === 'string' && p.thoughtSignature.length > 0) ||
                 (typeof p.thought_signature === 'string' && p.thought_signature.length > 0));
             if (hasSig)
+                return entry;
+            const hasThoughtPartSig = content.parts.some((p) => {
+                if (!p || typeof p !== 'object')
+                    return false;
+                const part = p;
+                return (part.thought === true &&
+                    ((typeof part.thoughtSignature === 'string' && part.thoughtSignature.length > 0) ||
+                        (typeof part.thought_signature === 'string' && part.thought_signature.length > 0)));
+            });
+            if (hasThoughtPartSig)
                 return entry;
             let stamped = false;
             const newParts = content.parts.map((p) => {
@@ -682,6 +1127,28 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin, ret
     const isGeneration = req.url.includes('generateContent') || req.url.includes('streamGenerateContent');
     if (isCloudCodeUrl && isGeneration && !retriedSignatureSentinel && !retriedTransport) {
         reqBody = ensureCloudCodeFunctionCallSignatures(reqBody);
+        if (anthropicStripThinkingSessions.size > 0) {
+            try {
+                const parsed = JSON.parse(reqBody.toString('utf8'));
+                const modelName = extractCloudCodeModelName(parsed);
+                if (!modelName || isCloudCodeClaudeModel(modelName)) {
+                    const sessionKey = deriveCloudCodeSessionKey(parsed);
+                    if (sessionKey && hasAnthropicStripSession(sessionKey)) {
+                        const cleaned = rewriteAnthropicThinkingSignatures(parsed, {
+                            scope: 'completed_only',
+                            disableThinkingIfTailMissing: true,
+                        });
+                        if (cleaned.changed) {
+                            reqBody = Buffer.from(JSON.stringify(cleaned.payload), 'utf8');
+                            electron_log_1.default.warn(`[Proxy] Proactively cleaned Cloud Code Claude thinking history (strippedCount=${cleaned.strippedCount}, disabledThinking=${cleaned.disabledThinking}, proactive=true)`);
+                        }
+                    }
+                }
+            }
+            catch {
+                /* ignore malformed non-JSON body */
+            }
+        }
     }
     const targetUrl = isCloudCodeUrl
         ? cloudCodeOrigin || cloudCodeRouting?.resolve(req.headers) || 'https://daily-cloudcode-pa.googleapis.com'
@@ -751,12 +1218,33 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin, ret
                         /* keep raw utf8 fallback */
                     }
                 }
-                if (/thought[_\s-]*signature/i.test(errorText)) {
+                const signatureErrorKind = classifyCloudCodeSignatureError(proxyRes.statusCode || 400, errorText);
+                if (signatureErrorKind === 'gemini') {
                     const rewritten = rewriteCloudCodeThoughtSignatures(reqBody);
                     if (rewritten) {
                         electron_log_1.default.warn('[Proxy] Cloud Code rejected replayed thought signatures; retrying once with skip_thought_signature_validator');
                         forwardToGoogle(req, res, rewritten, nativeSubagent, cloudCodeOrigin, true);
                         return;
+                    }
+                }
+                else if (signatureErrorKind === 'anthropic') {
+                    try {
+                        const parsed = JSON.parse(reqBody.toString('utf8'));
+                        const cleaned = rewriteAnthropicThinkingSignatures(parsed, {
+                            scope: 'all',
+                            disableThinkingIfTailMissing: true,
+                        });
+                        if (cleaned.changed) {
+                            const sessionKey = deriveCloudCodeSessionKey(parsed);
+                            if (sessionKey)
+                                markAnthropicStripSession(sessionKey);
+                            electron_log_1.default.warn(`[Proxy] Cloud Code rejected Anthropic thinking signature; retrying once (strippedCount=${cleaned.strippedCount}, disabledThinking=${cleaned.disabledThinking}, proactive=false)`);
+                            forwardToGoogle(req, res, Buffer.from(JSON.stringify(cleaned.payload), 'utf8'), nativeSubagent, cloudCodeOrigin, true);
+                            return;
+                        }
+                    }
+                    catch {
+                        /* fall through and return original 400 */
                     }
                 }
                 if (stoppingProxy || res.destroyed || res.writableEnded)
@@ -1382,6 +1870,31 @@ function handleRequest(req, res) {
             });
             return;
         }
+        // 1b. Expose opted-in custom models to the native Orchestrator/Executor pickers.
+        if (req.url.includes('/v1internal:listExperiments')) {
+            const roleIds = optedInOrchestratorRoleIds();
+            if (roleIds.orchestrators.length > 0 || roleIds.executors.length > 0) {
+                electron_log_1.default.info('[Proxy] Intercepting listExperiments request for opted-in Orchestrator/Executor roles');
+                const routing = cloudCodeRouting;
+                if (!routing) {
+                    forwardCloudCodeExperiments(req, res, fullBody, 'https://daily-cloudcode-pa.googleapis.com', roleIds);
+                    return;
+                }
+                const controller = new AbortController();
+                const cancel = () => controller.abort();
+                res.once('close', cancel);
+                void routing
+                    .resolveForGeneration(req.headers, fullBody, controller.signal)
+                    .catch(() => routing.resolve(req.headers))
+                    .then((origin) => {
+                    res.off('close', cancel);
+                    if (!res.destroyed && !res.writableEnded) {
+                        forwardCloudCodeExperiments(req, res, fullBody, origin, roleIds);
+                    }
+                });
+                return;
+            }
+        }
         // 2. Intercept /v1beta/models or /v1/models list request
         if (req.method === 'GET' && (req.url.endsWith('/models') || req.url.includes('/models?'))) {
             electron_log_1.default.info('[Proxy] Intercepting models list request');
@@ -1657,6 +2170,7 @@ function stopProxy() {
         (0, shared_1.stopCleanupInterval)();
         (0, customRequest_1.stopCustomRequests)();
         cloudCodeRouting?.clear();
+        anthropicStripThinkingSessions.clear();
         lastNativeCloudCodeCatalog = undefined;
         localCatalogFastRefreshUntil = 0;
         if (server) {

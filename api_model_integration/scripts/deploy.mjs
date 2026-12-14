@@ -44,6 +44,7 @@ export const REQUIRED_BUILD_FILES = [
   'proxy/translators/openai.js',
   'proxy/translators/anthropic.js',
   'proxy/translators/google.js',
+  'proxy/translators/responses.js',
   'proxy/listen.js',
   'proxy/loopbackSecurity.js',
   'proxy/modelUtils.js',

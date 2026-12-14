@@ -204,6 +204,9 @@ function detectApiModeForUrl(baseUrl) {
     if (hostname === 'api.kimi.com' && trimmed.includes('/coding')) {
         return 'anthropic_messages';
     }
+    if (pathname.endsWith('/responses') || pathname.endsWith('/codex') || pathname.includes('/backend-api/codex')) {
+        return 'codex_responses';
+    }
     return undefined;
 }
 function apiModeToFormat(apiMode) {
@@ -211,6 +214,8 @@ function apiModeToFormat(apiMode) {
         return 'google';
     if (apiMode === 'anthropic_messages')
         return 'anthropic';
+    if (apiMode === 'codex_responses')
+        return 'responses';
     return 'openai';
 }
 function resolveApiFormat(provider, override, apiUrl = '') {

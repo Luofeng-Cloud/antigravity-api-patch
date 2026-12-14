@@ -17,6 +17,8 @@ export interface CustomModel {
     timeout?: number;
     maxRetries?: number;
     enabled?: boolean;
+    /** Opt this model into the native Orchestrator/Executor role pickers. */
+    nativeRoles?: import('./proxy/modelCatalog').NativeModelRole[];
     apiFormat?: import('./hermes/providerRegistry').ApiFormat;
     fallbackModels?: string[];
     reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -65,6 +67,39 @@ export declare function setLanguageServerPortResolver(resolve: () => number | un
 export declare function getDataDirectory(): string;
 export declare function getHermesConfigSnapshot(dataDirectory?: string): HermesConfigSnapshot;
 export declare function loadCustomModels(): CustomModel[];
+export type CloudCodeSignatureErrorKind = 'gemini' | 'anthropic' | null;
+export interface AnthropicThinkingRewriteOptions {
+    scope?: 'completed_only' | 'all';
+    disableThinkingIfTailMissing?: boolean;
+}
+export interface AnthropicThinkingRewriteResult {
+    payload: Record<string, unknown>;
+    changed: boolean;
+    strippedCount: number;
+    disabledThinking: boolean;
+}
+export declare function classifyCloudCodeSignatureError(status: number, bodyText: string): CloudCodeSignatureErrorKind;
+/**
+ * Strip Anthropic/Claude thinking blocks and thought signatures from a cloned
+ * request payload without ever writing Gemini's `skip_thought_signature_validator`
+ * sentinel. Supports both Cloud Code `contents[].parts[]` envelopes and native
+ * Anthropic `messages[].content[]` payloads.
+ */
+export declare function rewriteAnthropicThinkingSignatures(payload: Record<string, unknown>, options?: AnthropicThinkingRewriteOptions): AnthropicThinkingRewriteResult;
+/**
+ * Ensure every model turn with functionCall parts in a Gemini Cloud Code payload has
+ * at least one thoughtSignature. Genuine signatures are preserved untouched so
+ * native multi-turn tool loops never lose their reasoning context; only
+ * unsigned tool turns (e.g. replayed from an OpenAI/Anthropic model) receive
+ * the skip sentinel on their first functionCall part.
+ *
+ * Native Claude requests routed through Cloud Code MUST NOT be stamped with
+ * Gemini's `skip_thought_signature_validator` sentinel — Claude attaches its
+ * cryptographic signature to `thought: true` parts rather than `functionCall`
+ * parts, and Cloud Code forwarding that sentinel to Anthropic/Vertex triggers
+ * HTTP 400 `Invalid \`signature\` in \`thinking\` block`.
+ */
+export declare function ensureCloudCodeFunctionCallSignatures(reqBody: Buffer): Buffer;
 export declare function startProxy(options?: ProxyStartOptions): Promise<number>;
 export declare function stopProxy(): Promise<void>;
 export declare function getProxyPort(): number;

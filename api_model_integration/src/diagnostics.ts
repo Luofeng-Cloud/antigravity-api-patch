@@ -54,7 +54,7 @@ export function beginDiagnosticRequest(input: {
       delete usage.outputTokens;
       delete usage.cachedTokens;
     },
-    observe(value: unknown, format: 'openai' | 'anthropic' | 'google'): void {
+    observe(value: unknown, format: 'openai' | 'anthropic' | 'google' | 'responses'): void {
       if (finished || !value || typeof value !== 'object') return;
       const raw = object(value);
       const data = raw.response && typeof raw.response === 'object' ? object(raw.response) : raw;
@@ -62,7 +62,12 @@ export function beginDiagnosticRequest(input: {
         const u = object(data.usage);
         update('inputTokens', u.prompt_tokens);
         update('outputTokens', u.completion_tokens);
-        update('cachedTokens', object(u.prompt_tokens_details).cached_tokens);
+        update('cachedTokens', object(u.prompt_tokens_details).cached_tokens ?? u.prompt_cache_hit_tokens);
+      } else if (format === 'responses') {
+        const u = object(data.usage);
+        update('inputTokens', u.input_tokens);
+        update('outputTokens', u.output_tokens);
+        update('cachedTokens', object(u.input_tokens_details).cached_tokens);
       } else if (format === 'anthropic') {
         const u = object(data.usage || object(data.message).usage);
         const uncached = count(u.input_tokens);

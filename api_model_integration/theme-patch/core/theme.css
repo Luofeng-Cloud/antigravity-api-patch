@@ -2005,8 +2005,8 @@ html[data-ag-active-ios] [data-main-content-header]:not([data-has-browser-hole="
   -webkit-backdrop-filter: none !important;
 }
 
-/* Keep right-hand aux toggle cluster cleanly aligned with flush header height */
-html[data-ag-active-ios] .agy-inset-shell:not([data-has-browser-hole="true"]) > .absolute.right-0.z-50 {
+/* Keep right-hand aux toggle cluster cleanly aligned with flush header height (legacy/macOS without embedded window-controls-reserve; 2.40+ Windows/Linux uses native 46px height & padding-top:4px) */
+html[data-ag-active-ios] .agy-inset-shell:not([data-has-browser-hole="true"]) > .absolute.right-0.z-50:not(:has([data-testid="window-controls-reserve"], [data-testid="legacy-window-controls-reserve"])) {
   top: 0px !important;
   height: 40px !important;
   padding-right: 6px !important;
@@ -2023,8 +2023,8 @@ html[data-ag-active-ios] .agy-inset-shell:not([data-has-browser-hole="true"]) > 
   background-image: none !important;
 }
 
-/* Single-pane chat view: pull header buttons next to the aux toggle (gap 4px, like native gap-1) */
-html[data-ag-active-ios] .agy-inset-shell:not([data-has-browser-hole="true"]):has(> .absolute.right-0.z-50 [data-testid="toggle-aux-sidebar"]):not(:has([data-testid="toggle-maximize-pane"])) [data-main-content-header] [data-testid="pane-titlebar-toolbar"] {
+/* Single-pane chat view: pull header buttons next to the aux toggle (legacy/macOS only; 2.40+ with window-controls-reserve relies on native --right-cluster-width so toolbar buttons never collide with window controls) */
+html[data-ag-active-ios] .agy-inset-shell:not([data-has-browser-hole="true"]):has(> .absolute.right-0.z-50 [data-testid="toggle-aux-sidebar"]):not(:has(> .absolute.right-0.z-50 :is([data-testid="window-controls-reserve"], [data-testid="legacy-window-controls-reserve"]))):not(:has([data-testid="toggle-maximize-pane"])) [data-main-content-header] [data-testid="pane-titlebar-toolbar"] {
   padding-right: 40px !important;
 }
 

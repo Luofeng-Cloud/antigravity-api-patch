@@ -113,6 +113,181 @@ export interface CatalogEntry {
   listEntry: Record<string, unknown>;
 }
 
+export type NativeModelRole = 'orchestrator' | 'executor';
+
+export interface OrchestratorRoleIds {
+  orchestrators: string[];
+  executors: string[];
+}
+
+/**
+ * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0
+ * (`language_server` default Mendel table). Used as the base when upstream
+ * `/v1internal:listExperiments` omits an explicit `orchestrator-model-roles` override.
+ */
+export const DEFAULT_NATIVE_ORCHESTRATOR_ROLES: OrchestratorRoleIds = {
+  orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
+  executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
+};
+
+export interface OptedInRoleModelLike {
+  name: string;
+  enabled?: boolean;
+  nativeRoles?: NativeModelRole[];
+}
+
+export interface RoleIdentityLike {
+  placeholderId?: string;
+  catalogId?: string;
+}
+
+/**
+ * Collect unique base catalog IDs for enabled custom models that opted into native
+ * Orchestrator/Executor pickers. Thinking-level variants collapse to their shared base ID
+ * because the Hub strips `-(low|medium|high|xhigh|max)` before matching this flag.
+ */
+export function collectOptedInOrchestratorRoleIds(
+  models: OptedInRoleModelLike[],
+  identities: Map<string, RoleIdentityLike>,
+): OrchestratorRoleIds {
+  const orchestrators: string[] = [];
+  const executors: string[] = [];
+  const seenOrchestrators = new Set<string>();
+  const seenExecutors = new Set<string>();
+  for (const model of models) {
+    if (model.enabled === false) continue;
+    const roles = model.nativeRoles;
+    if (!Array.isArray(roles) || roles.length === 0) continue;
+    const identity = identities.get(model.name);
+    if (!identity?.placeholderId || !identity.catalogId) continue;
+    const roleId = parseThinkingVariantName(model.name)
+      ? identity.catalogId.replace(/-(?:low|medium|high|xhigh|max)$/, '')
+      : identity.catalogId;
+    if (roles.includes('orchestrator') && !seenOrchestrators.has(roleId)) {
+      seenOrchestrators.add(roleId);
+      orchestrators.push(roleId);
+    }
+    if (roles.includes('executor') && !seenExecutors.has(roleId)) {
+      seenExecutors.add(roleId);
+      executors.push(roleId);
+    }
+  }
+  return { orchestrators, executors };
+}
+
+/**
+ * Append opted-in custom catalog IDs to the `orchestrator-model-roles` flag in a
+ * Cloud Code `ListExperimentsResponse` without touching any other flag or order.
+ * If upstream omits `orchestrator-model-roles` (falling back to the binary's built-in
+ * defaults), synthesize the override flag from `DEFAULT_NATIVE_ORCHESTRATOR_ROLES` plus
+ * the opted-in custom IDs so native models remain intact and custom models appear.
+ */
+export function mergeOrchestratorModelRoles(
+  upstream: unknown,
+  roles: OrchestratorRoleIds,
+): { changed: boolean; payload: unknown } {
+  if (!roles.orchestrators.length && !roles.executors.length) return { changed: false, payload: upstream };
+  if (!upstream || typeof upstream !== 'object' || Array.isArray(upstream)) {
+    return { changed: false, payload: upstream };
+  }
+  const root = upstream as Record<string, unknown>;
+  if (!Array.isArray(root.flags)) return { changed: false, payload: upstream };
+
+  const appendUnique = (existing: unknown[], additions: string[]) => {
+    const seen = new Set(existing);
+    const next = [...existing];
+    let added = false;
+    for (const id of additions) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      next.push(id);
+      added = true;
+    }
+    return { next, added };
+  };
+
+  const flagIndex = root.flags.findIndex(
+    (entry) =>
+      Boolean(entry) &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      (entry as Record<string, unknown>).name === 'orchestrator-model-roles',
+  );
+  if (flagIndex < 0) {
+    const orchestrators = appendUnique(DEFAULT_NATIVE_ORCHESTRATOR_ROLES.orchestrators, roles.orchestrators);
+    const executors = appendUnique(DEFAULT_NATIVE_ORCHESTRATOR_ROLES.executors, roles.executors);
+    if (!orchestrators.added && !executors.added) return { changed: false, payload: upstream };
+    const usesSnakeCase = root.flags.some(
+      (entry) =>
+        Boolean(entry) &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        ('string_value' in (entry as Record<string, unknown>) ||
+          'bool_value' in (entry as Record<string, unknown>) ||
+          'int_value' in (entry as Record<string, unknown>) ||
+          'float_value' in (entry as Record<string, unknown>)),
+    );
+    const valueKey = usesSnakeCase ? 'string_value' : 'stringValue';
+    const synthesizedFlag = {
+      name: 'orchestrator-model-roles',
+      [valueKey]: JSON.stringify({
+        orchestrators: orchestrators.next,
+        executors: executors.next,
+      }),
+    };
+    return {
+      changed: true,
+      payload: {
+        ...root,
+        flags: [...root.flags, synthesizedFlag],
+      },
+    };
+  }
+
+  const flag = root.flags[flagIndex] as Record<string, unknown>;
+  const valueKey =
+    typeof flag.stringValue === 'string'
+      ? 'stringValue'
+      : typeof flag.string_value === 'string'
+        ? 'string_value'
+        : null;
+  if (!valueKey) return { changed: false, payload: upstream };
+
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(flag[valueKey] as string);
+  } catch {
+    return { changed: false, payload: upstream };
+  }
+  if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+    return { changed: false, payload: upstream };
+  }
+  const roleMap = decoded as Record<string, unknown>;
+  if (!Array.isArray(roleMap.orchestrators) || !Array.isArray(roleMap.executors)) {
+    return { changed: false, payload: upstream };
+  }
+
+  const orchestrators = appendUnique(roleMap.orchestrators, roles.orchestrators);
+  const executors = appendUnique(roleMap.executors, roles.executors);
+  if (!orchestrators.added && !executors.added) return { changed: false, payload: upstream };
+
+  const updatedFlag = {
+    ...flag,
+    [valueKey]: JSON.stringify({
+      ...roleMap,
+      orchestrators: orchestrators.next,
+      executors: executors.next,
+    }),
+  };
+  return {
+    changed: true,
+    payload: {
+      ...root,
+      flags: root.flags.map((entry, index) => (index === flagIndex ? updatedFlag : entry)),
+    },
+  };
+}
+
 export interface SupportedThinkingLevelEntry {
   thinkingSuffix: ThinkingLevelSuffix;
   thinkingDisplayName: string;

@@ -4,6 +4,7 @@
  * and never exposes raw API keys to the renderer process.
  */
 import { type HermesApiMode, type ThinkingLevelKey } from './providerRegistry';
+import type { NativeModelRole } from '../proxy/modelCatalog';
 import { type DiscoveredModel } from './modelDiscovery';
 import { type EffortRoutePreview } from './reasoningPolicy';
 export type LogicalThinkingMode = 'multi' | 'fixed' | 'off';
@@ -21,6 +22,7 @@ export interface SelectedModelState {
     thinkingLevels: ThinkingLevelKey[];
     fixedEffort?: ThinkingLevelKey;
     variantCount: number;
+    nativeRoles?: NativeModelRole[];
     effortRoutes?: Record<ThinkingLevelKey, EffortRoutePreview>;
 }
 export interface ProviderUiState {
@@ -97,6 +99,7 @@ export interface UpdateModelThinkingInput {
     thinkingLevels?: ThinkingLevelKey[];
     fixedEffort?: ThinkingLevelKey;
     displayName?: string;
+    nativeRoles?: NativeModelRole[];
 }
 export declare function updateModelConfig(dataDirectory: string, input: UpdateModelThinkingInput): ProviderUiState | undefined;
 export declare function getYamlAndEnvSummary(dataDirectory: string): {

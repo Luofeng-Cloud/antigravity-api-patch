@@ -3,7 +3,7 @@
  * Ported directly from Hermes Agent (`hermes_cli/auth.py`, `hermes_cli/providers.py`,
  * `hermes_cli/config_providers.py`, `hermes_cli/runtime_provider.py`).
  */
-export type ApiFormat = 'openai' | 'anthropic' | 'google';
+export type ApiFormat = 'openai' | 'anthropic' | 'google' | 'responses';
 export type HermesApiMode = 'chat_completions' | 'anthropic_messages' | 'codex_responses' | 'gemini_native';
 export type ThinkingLevelKey = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export declare const THINKING_LEVEL_ORDER: readonly ThinkingLevelKey[];

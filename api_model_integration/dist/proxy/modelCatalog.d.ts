@@ -23,6 +23,43 @@ export interface CatalogEntry {
     mapEntry: Record<string, unknown>;
     listEntry: Record<string, unknown>;
 }
+export type NativeModelRole = 'orchestrator' | 'executor';
+export interface OrchestratorRoleIds {
+    orchestrators: string[];
+    executors: string[];
+}
+/**
+ * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0
+ * (`language_server` default Mendel table). Used as the base when upstream
+ * `/v1internal:listExperiments` omits an explicit `orchestrator-model-roles` override.
+ */
+export declare const DEFAULT_NATIVE_ORCHESTRATOR_ROLES: OrchestratorRoleIds;
+export interface OptedInRoleModelLike {
+    name: string;
+    enabled?: boolean;
+    nativeRoles?: NativeModelRole[];
+}
+export interface RoleIdentityLike {
+    placeholderId?: string;
+    catalogId?: string;
+}
+/**
+ * Collect unique base catalog IDs for enabled custom models that opted into native
+ * Orchestrator/Executor pickers. Thinking-level variants collapse to their shared base ID
+ * because the Hub strips `-(low|medium|high|xhigh|max)` before matching this flag.
+ */
+export declare function collectOptedInOrchestratorRoleIds(models: OptedInRoleModelLike[], identities: Map<string, RoleIdentityLike>): OrchestratorRoleIds;
+/**
+ * Append opted-in custom catalog IDs to the `orchestrator-model-roles` flag in a
+ * Cloud Code `ListExperimentsResponse` without touching any other flag or order.
+ * If upstream omits `orchestrator-model-roles` (falling back to the binary's built-in
+ * defaults), synthesize the override flag from `DEFAULT_NATIVE_ORCHESTRATOR_ROLES` plus
+ * the opted-in custom IDs so native models remain intact and custom models appear.
+ */
+export declare function mergeOrchestratorModelRoles(upstream: unknown, roles: OrchestratorRoleIds): {
+    changed: boolean;
+    payload: unknown;
+};
 export interface SupportedThinkingLevelEntry {
     thinkingSuffix: ThinkingLevelSuffix;
     thinkingDisplayName: string;

@@ -46,6 +46,7 @@ exports.normalizeToolSchema = normalizeToolSchema;
 exports.fixParamTypes = fixParamTypes;
 exports.translateToolCallToNative = translateToolCallToNative;
 exports.formatTranslatedResponse = formatTranslatedResponse;
+exports.stableSerialize = stableSerialize;
 exports.deriveDeterministicToolCallId = deriveDeterministicToolCallId;
 const crypto_1 = require("crypto");
 const path = __importStar(require("path"));
