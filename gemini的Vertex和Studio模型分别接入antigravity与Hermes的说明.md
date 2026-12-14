@@ -1,6 +1,6 @@
 # Gemini 的 Vertex 与 AI Studio 模型分别接入 Antigravity 与 Hermes 的说明
 
-本文档详细汇总了通过 **Google Vertex AI Express（GCP 免费试用额度 `AQ.` 密钥）** 与 **Google AI Studio（`AIzaSy...` 密钥）** 两种官方渠道，分别将 Gemini 模型（以 `gemini-4-argon`、`gemini-4-carbon`、`gemini-4-neon`、`gemini-4-hydrogen`、`gemini-3.8-flash` 等为例）满血接入 **Antigravity IDE（独立 Hermes 同构补丁）** 与 **Hermes 智能体** 的完整配置说明与避坑要点。
+本文档详细汇总了通过 **Google Vertex AI Express（GCP `AQ.` 密钥）** 与 **Google AI Studio（`AIzaSy...` 密钥）** 两种官方渠道，分别将 Gemini 模型（以 `gemini-4-argon`、`gemini-4-carbon`、`gemini-4-neon`、`gemini-4-hydrogen`、`gemini-3.8-flash` 等为例）满血接入 **Antigravity IDE（独立 Hermes 同构补丁）** 与 **Hermes 智能体** 的完整配置说明与避坑要点。
 
 ---
 
@@ -9,7 +9,7 @@
 | 维度 | 渠道 A：Google Vertex AI Express | 渠道 B：Google AI Studio |
 | :--- | :--- | :--- |
 | **API Key 前缀特征** | 通常以 `AQ.` 开头 | 通常以 `AIzaSy` 开头 |
-| **扣费与配额归属** | 走 Google Cloud (GCP) 项目账单 / \$300 免费试用赠金（`ON_DEMAND`） | 走 AI Studio 免费层级（Free Tier）或绑卡 Pay-as-you-go |
+| **扣费与配额归属** | 走 Google Cloud (GCP) 项目结算账单（`ON_DEMAND`） | 走 AI Studio 免费层级（Free Tier）或绑卡 Pay-as-you-go |
 | **原生 REST Base URL** | **标准无项目端点**（仅 `us-central1`，支持 `gemini-3.8-flash` 等，不支持 Gemini 4）：`https://aiplatform.googleapis.com/v1beta1/publishers/google`<br>或 **项目区域端点（Gemini 4 必选 `global`，建议 `v1beta1` 以支持 Long Decode）**：`https://aiplatform.googleapis.com/v1beta1/projects/<PROJECT_ID>/locations/global/publishers/google` | `https://generativelanguage.googleapis.com/v1beta` |
 | **认证请求头** | `x-goog-api-key: <API_KEY>`（或 URL 参数 `?key=`） | `x-goog-api-key: <API_KEY>` |
 | **常见报错原因** | 1. 把 `AQ.` 密钥填到 `generativelanguage.googleapis.com` 会报 **400 API key not valid** 或 **403 Permission Denied**；<br>2. 走 OpenAI 兼容层发 `Bearer` 头会报 **401 ACCESS_TOKEN_TYPE_UNSUPPORTED**。 | 把 `AIzaSy` 密钥填到 `aiplatform.googleapis.com` 会报 **403 Permission Denied** 或 **400 API key not valid**。 |
