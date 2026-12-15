@@ -10,7 +10,11 @@ const preload = ts.transpileModule(readFileSync(path.resolve('src/customPreload.
 const modelsUrl = 'http://localhost:50999/fetchAvailableModels';
 const customModel = { name: 'example', displayName: 'Example', externalModelName: 'example-model' };
 
-function createFixture(response: Response, models: unknown[] = [customModel]) {
+function createFixture(
+  response: Response,
+  models: unknown[] = [customModel],
+  options?: { href?: string; executeJavaScript?: (code: string) => unknown },
+) {
   let onDomLoaded = () => {};
   const exposeInMainWorld = vi.fn();
   const vendorStorage = Object.freeze({ getItems: vi.fn(), updateItems: vi.fn() });
@@ -45,7 +49,7 @@ function createFixture(response: Response, models: unknown[] = [customModel]) {
     }
   }
   const window = {
-    location: { href: 'http://localhost:54321/', pathname: '/', hash: '' },
+    location: { href: options?.href ?? 'http://localhost:54321/', pathname: '/', hash: '' },
     nativeStorage: vendorStorage,
     fetch: nativeFetch as typeof fetch,
     addEventListener: (name: string, callback: () => void) => {
@@ -59,7 +63,7 @@ function createFixture(response: Response, models: unknown[] = [customModel]) {
       return {
         contextBridge: { exposeInMainWorld },
         ipcRenderer: { invoke: getModels },
-        webFrame: {},
+        webFrame: options?.executeJavaScript ? { executeJavaScript: options.executeJavaScript } : {},
       };
     },
     window,
@@ -220,37 +224,58 @@ describe('preload model-response compatibility', () => {
     expect(xhr.responseText).toBe(original);
   });
 
-  it.each(['fetch', 'xhr'])('preserves authoritative proxy effort variants without duplicate injection through %s', async (transport) => {
-    const models = ['low', 'medium', 'high'].map((effort, index) => ({
-      ...customModel, name: `models/effort-${effort}`, displayName: `Example ${effort}`,
-      nativeCatalogId: `custom-effort-${effort}-identity`, nativeModelId: `MODEL_PLACEHOLDER_M${30 + index}`,
-      nativePickerAvailable: true,
-    }));
-    const catalog = { models: Object.fromEntries(models.map((model) => [model.nativeCatalogId, {
-      displayName: model.displayName, model: model.nativeModelId,
-      supportsImages: true, maxTokens: 32000, quotaInfo: { remainingFraction: 0.25 },
-    }])) };
-    const responseText = JSON.stringify(catalog);
-    const original = new Response(responseText, { headers: { 'content-type': 'application/json' } });
-    const fixture = createFixture(original, models);
-    if (transport === 'fetch') {
-      const response = await fixture.window.fetch(modelsUrl);
-      expect(response).toBe(original);
-      expect(await response.json()).toEqual(catalog);
-    } else {
-      const xhr = new fixture.TestXHR();
-      xhr.responseText = responseText;
-      xhr.open('GET', modelsUrl);
-      xhr.send();
-      await new Promise((resolve) => setImmediate(resolve));
-      xhr.complete();
-      expect(xhr.responseText).toBe(responseText);
-    }
-  });
+  it.each(['fetch', 'xhr'])(
+    'preserves authoritative proxy effort variants without duplicate injection through %s',
+    async (transport) => {
+      const models = ['low', 'medium', 'high'].map((effort, index) => ({
+        ...customModel,
+        name: `models/effort-${effort}`,
+        displayName: `Example ${effort}`,
+        nativeCatalogId: `custom-effort-${effort}-identity`,
+        nativeModelId: `MODEL_PLACEHOLDER_M${30 + index}`,
+        nativePickerAvailable: true,
+      }));
+      const catalog = {
+        models: Object.fromEntries(
+          models.map((model) => [
+            model.nativeCatalogId,
+            {
+              displayName: model.displayName,
+              model: model.nativeModelId,
+              supportsImages: true,
+              maxTokens: 32000,
+              quotaInfo: { remainingFraction: 0.25 },
+            },
+          ]),
+        ),
+      };
+      const responseText = JSON.stringify(catalog);
+      const original = new Response(responseText, { headers: { 'content-type': 'application/json' } });
+      const fixture = createFixture(original, models);
+      if (transport === 'fetch') {
+        const response = await fixture.window.fetch(modelsUrl);
+        expect(response).toBe(original);
+        expect(await response.json()).toEqual(catalog);
+      } else {
+        const xhr = new fixture.TestXHR();
+        xhr.responseText = responseText;
+        xhr.open('GET', modelsUrl);
+        xhr.send();
+        await new Promise((resolve) => setImmediate(resolve));
+        xhr.complete();
+        expect(xhr.responseText).toBe(responseText);
+      }
+    },
+  );
 
   it('uses IPC-assigned identities and never guesses for an unavailable native picker slot', async () => {
     const fixture = createFixture(new Response('{"models":{}}', { headers: { 'content-type': 'application/json' } }), [
-      { ...customModel, nativeCatalogId: 'custom-assigned-id', nativeModelId: 'MODEL_PLACEHOLDER_M640', nativePickerAvailable: true },
+      {
+        ...customModel,
+        nativeCatalogId: 'custom-assigned-id',
+        nativeModelId: 'MODEL_PLACEHOLDER_M640',
+        nativePickerAvailable: true,
+      },
       { ...customModel, name: 'overflow', nativeCatalogId: 'custom-overflow', nativePickerAvailable: false },
     ]);
     const result = await (await fixture.window.fetch(modelsUrl)).json();
@@ -258,31 +283,54 @@ describe('preload model-response compatibility', () => {
     expect(result.models['custom-assigned-id'].model).toBe('MODEL_PLACEHOLDER_M640');
   });
 
-  it.each(['fetch', 'xhr'])('preserves calculated checkpoint policy and real model limits in %s fallback', async (transport) => {
-    const nativeModelExperiments = {
-      experiments: { CASCADE_USE_EXPERIMENT_CHECKPOINTER: { stringValue: JSON.stringify({
-        useLastPlannerModel: true, maxOutputTokens: 8192, maxTokenLimit: 75784, tokenThreshold: 68000,
-      }) } },
-    };
-    const fixture = createFixture(new Response('{"models":{}}', { headers: { 'content-type': 'application/json' } }), [{
-      ...customModel, nativeCatalogId: 'custom-threshold', nativeModelId: 'MODEL_PLACEHOLDER_M640',
-      nativePickerAvailable: true, contextWindow: 85000, nativeContextWindow: 90000, nativeMaxOutputTokens: 8192,
-      nativeModelExperiments,
-    }]);
-    let result: { models: Record<string, unknown> };
-    if (transport === 'fetch') result = (await (await fixture.window.fetch(modelsUrl)).json()) as { models: Record<string, unknown> };
-    else {
-      const xhr = new fixture.TestXHR();
-      xhr.open('GET', modelsUrl);
-      xhr.send();
-      await new Promise((resolve) => setImmediate(resolve));
-      xhr.complete();
-      result = JSON.parse(xhr.responseText);
-    }
-    expect(result.models['custom-threshold']).toMatchObject({
-      maxTokens: 90000, maxOutputTokens: 8192, modelExperiments: nativeModelExperiments,
-    });
-  });
+  it.each(['fetch', 'xhr'])(
+    'preserves calculated checkpoint policy and real model limits in %s fallback',
+    async (transport) => {
+      const nativeModelExperiments = {
+        experiments: {
+          CASCADE_USE_EXPERIMENT_CHECKPOINTER: {
+            stringValue: JSON.stringify({
+              useLastPlannerModel: true,
+              maxOutputTokens: 8192,
+              maxTokenLimit: 75784,
+              tokenThreshold: 68000,
+            }),
+          },
+        },
+      };
+      const fixture = createFixture(
+        new Response('{"models":{}}', { headers: { 'content-type': 'application/json' } }),
+        [
+          {
+            ...customModel,
+            nativeCatalogId: 'custom-threshold',
+            nativeModelId: 'MODEL_PLACEHOLDER_M640',
+            nativePickerAvailable: true,
+            contextWindow: 85000,
+            nativeContextWindow: 90000,
+            nativeMaxOutputTokens: 8192,
+            nativeModelExperiments,
+          },
+        ],
+      );
+      let result: { models: Record<string, unknown> };
+      if (transport === 'fetch')
+        result = (await (await fixture.window.fetch(modelsUrl)).json()) as { models: Record<string, unknown> };
+      else {
+        const xhr = new fixture.TestXHR();
+        xhr.open('GET', modelsUrl);
+        xhr.send();
+        await new Promise((resolve) => setImmediate(resolve));
+        xhr.complete();
+        result = JSON.parse(xhr.responseText);
+      }
+      expect(result.models['custom-threshold']).toMatchObject({
+        maxTokens: 90000,
+        maxOutputTokens: 8192,
+        modelExperiments: nativeModelExperiments,
+      });
+    },
+  );
 
   it('does not invent a shared legacy alias for older IPC effort variants', async () => {
     const original = new Response('{"models":{}}', { headers: { 'content-type': 'application/json' } });
@@ -292,15 +340,31 @@ describe('preload model-response compatibility', () => {
 
   it('disambiguates labels in plain JSON fallback while preserving native and already-injected entries', async () => {
     const native = { displayName: 'Example', model: 'NATIVE_MODEL' };
-    const fixture = createFixture(new Response(JSON.stringify({ models: { native } }), { headers: { 'content-type': 'application/json' } }), [
-      { ...customModel, name: 'models/one', nativeCatalogId: 'custom-one', nativeModelId: 'MODEL_PLACEHOLDER_M640', nativePickerAvailable: true },
-      { ...customModel, name: 'models/two', nativeCatalogId: 'custom-two', nativeModelId: 'MODEL_PLACEHOLDER_M641', nativePickerAvailable: true },
-    ]);
+    const fixture = createFixture(
+      new Response(JSON.stringify({ models: { native } }), { headers: { 'content-type': 'application/json' } }),
+      [
+        {
+          ...customModel,
+          name: 'models/one',
+          nativeCatalogId: 'custom-one',
+          nativeModelId: 'MODEL_PLACEHOLDER_M640',
+          nativePickerAvailable: true,
+        },
+        {
+          ...customModel,
+          name: 'models/two',
+          nativeCatalogId: 'custom-two',
+          nativeModelId: 'MODEL_PLACEHOLDER_M641',
+          nativePickerAvailable: true,
+        },
+      ],
+    );
     const result = await (await fixture.window.fetch(modelsUrl)).json();
     expect(result.models.native).toEqual(native);
     expect(
-      new Set(Object.values(result.models as Record<string, { displayName?: string }>).map((entry) => entry.displayName))
-        .size,
+      new Set(
+        Object.values(result.models as Record<string, { displayName?: string }>).map((entry) => entry.displayName),
+      ).size,
     ).toBe(3);
     expect(result.groupedModels).toBeUndefined();
   });
@@ -346,5 +410,139 @@ describe('preload model-response compatibility', () => {
         { thinkingSuffix: 'xhigh', thinkingDisplayName: 'Extra High' },
       ],
     });
+  });
+
+  it.each(['http://localhost:54321/', 'https://127.0.0.1:11783/c/demo'])(
+    'injects main-world Mendel poller capture script on loopback Hub origin %s',
+    (href) => {
+      const executeJavaScript = vi.fn().mockResolvedValue(undefined);
+      createFixture(new Response(), [customModel], { href, executeJavaScript });
+      expect(executeJavaScript).toHaveBeenCalledTimes(1);
+      expect(executeJavaScript.mock.calls[0][0]).toContain('__agMendelPollers');
+    },
+  );
+
+  it('skips main-world Mendel poller capture script on non-loopback origins', () => {
+    const executeJavaScript = vi.fn().mockResolvedValue(undefined);
+    createFixture(new Response(), [customModel], { href: 'https://example.com/', executeJavaScript });
+    expect(executeJavaScript).not.toHaveBeenCalled();
+  });
+
+  it('captures only 300000ms non-visibility intervals in main world, leaves fetch untouched, and cleans up safely', () => {
+    const executeJavaScript = vi.fn().mockResolvedValue(undefined);
+    createFixture(new Response(), [customModel], { href: 'http://localhost:54321/', executeJavaScript });
+    const captureScript = executeJavaScript.mock.calls[0][0] as string;
+
+    const createMainWorld = () => {
+      let nextIntervalId = 100;
+      let nextTimeoutId = 200;
+      const intervalCalls: Array<{ id: number; args: unknown[] }> = [];
+      const clearedIntervals: number[] = [];
+      const scheduledTimeouts: Array<{ id: number; fn: () => void; delay: number }> = [];
+      const clearedTimeouts: number[] = [];
+      const nativeFetch = vi.fn();
+
+      const origSetInterval = vi.fn((...args: unknown[]) => {
+        const id = ++nextIntervalId;
+        intervalCalls.push({ id, args });
+        return id;
+      });
+      const origClearInterval = vi.fn((id: number) => {
+        clearedIntervals.push(id);
+      });
+      const origSetTimeout = vi.fn((fn: () => void, delay: number) => {
+        const id = ++nextTimeoutId;
+        scheduledTimeouts.push({ id, fn, delay });
+        return id;
+      });
+      const origClearTimeout = vi.fn((id: number) => {
+        clearedTimeouts.push(id);
+      });
+
+      const mainWindow: Record<string, unknown> = {
+        fetch: nativeFetch,
+        setInterval: origSetInterval,
+        clearInterval: origClearInterval,
+        setTimeout: origSetTimeout,
+        clearTimeout: origClearTimeout,
+      };
+
+      runInNewContext(captureScript, {
+        window: mainWindow,
+        Function,
+        Number,
+      });
+
+      return {
+        mainWindow,
+        nativeFetch,
+        origSetInterval,
+        origClearInterval,
+        origClearTimeout,
+        intervalCalls,
+        clearedIntervals,
+        scheduledTimeouts,
+        clearedTimeouts,
+      };
+    };
+
+    // Scenario A: selective capture, clearInterval pruning, and 30s timer restoration preserving pollers
+    const worldA = createMainWorld();
+    expect(worldA.mainWindow.fetch).toBe(worldA.nativeFetch);
+    expect(worldA.scheduledTimeouts).toHaveLength(1);
+    expect(worldA.scheduledTimeouts[0].delay).toBe(30000);
+
+    const setIntervalA = worldA.mainWindow.setInterval as (
+      fn: (...args: unknown[]) => void,
+      delay: number,
+      ...rest: unknown[]
+    ) => number;
+    const clearIntervalA = worldA.mainWindow.clearInterval as (id: number) => void;
+
+    const mendelFn = function (tag?: string) {
+      return tag ?? 'polled';
+    };
+    const telemetryFn = function () {
+      return 'visibilityState';
+    };
+    const shortFn = function () {
+      return 'short';
+    };
+    const disposableFn = function () {
+      return 'disposable';
+    };
+
+    const mendelId = setIntervalA(mendelFn, 300000, 'extra-arg');
+    setIntervalA(telemetryFn, 300000);
+    setIntervalA(shortFn, 60000);
+    const disposableId = setIntervalA(disposableFn, 300000);
+
+    expect(worldA.intervalCalls[0].args).toEqual([mendelFn, 300000, 'extra-arg']);
+    expect(worldA.mainWindow.__agMendelPollers).toEqual([
+      { id: mendelId, fn: mendelFn },
+      { id: disposableId, fn: disposableFn },
+    ]);
+
+    clearIntervalA(disposableId);
+    expect(worldA.clearedIntervals).toContain(disposableId);
+    expect(worldA.mainWindow.__agMendelPollers).toEqual([{ id: mendelId, fn: mendelFn }]);
+
+    // After 30s, native timers are restored while captured pollers remain available for 60s/120s retries.
+    worldA.scheduledTimeouts[0].fn();
+    expect(worldA.mainWindow.setInterval).toBe(worldA.origSetInterval);
+    expect(worldA.mainWindow.clearInterval).toBe(worldA.origClearInterval);
+    expect(worldA.mainWindow.__agMendelPollers).toEqual([{ id: mendelId, fn: mendelFn }]);
+
+    // Scenario B: explicit cleanup before 30s restores timers, cancels timeout, and empties pollers
+    const worldB = createMainWorld();
+    const setIntervalB = worldB.mainWindow.setInterval as (fn: () => void, delay: number) => number;
+    setIntervalB(mendelFn, 300000);
+    expect((worldB.mainWindow.__agMendelPollers as unknown[]).length).toBe(1);
+
+    (worldB.mainWindow.__agMendelPollerCleanup as () => void)();
+    expect(worldB.clearedTimeouts).toEqual([worldB.scheduledTimeouts[0].id]);
+    expect(worldB.mainWindow.setInterval).toBe(worldB.origSetInterval);
+    expect(worldB.mainWindow.clearInterval).toBe(worldB.origClearInterval);
+    expect(worldB.mainWindow.__agMendelPollers).toEqual([]);
   });
 });

@@ -5,6 +5,7 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.isClaudeModel = isClaudeModel;
+exports.isMiniMaxAdaptiveModel = isMiniMaxAdaptiveModel;
 exports.getAnthropicMaxOutput = getAnthropicMaxOutput;
 exports.usesAdaptiveThinking = usesAdaptiveThinking;
 exports.applyAnthropicThinkingPolicy = applyAnthropicThinkingPolicy;
@@ -69,6 +70,9 @@ const THINKING_BUDGET_MAP = {
 function isClaudeModel(model) {
     return (model || '').toLowerCase().includes('claude');
 }
+function isMiniMaxAdaptiveModel(model) {
+    return /minimax[-_.]?m[34]/i.test((model || '').toLowerCase());
+}
 function getAnthropicMaxOutput(model) {
     const normalized = (model || '').toLowerCase().replace(/\./g, '-');
     let bestKey;
@@ -89,15 +93,35 @@ function usesAdaptiveThinking(model) {
 }
 function applyAnthropicThinkingPolicy(payload, modelName, reasoningEffort, thinkingBudget) {
     const lower = (modelName || '').toLowerCase();
+    if (isMiniMaxAdaptiveModel(lower)) {
+        if (thinkingBudget === 0 || reasoningEffort === 'none') {
+            payload.thinking = { type: 'adaptive' };
+            payload.output_config = {
+                ...(payload.output_config || {}),
+                effort: 'low',
+            };
+            delete payload.temperature;
+            delete payload.top_p;
+            delete payload.top_k;
+            return;
+        }
+        if (thinkingBudget === undefined && reasoningEffort) {
+            const mapped = ADAPTIVE_EFFORT_MAP[reasoningEffort.toLowerCase()];
+            payload.thinking = { type: 'adaptive' };
+            if (mapped) {
+                payload.output_config = {
+                    ...(payload.output_config || {}),
+                    effort: mapped,
+                };
+            }
+            delete payload.temperature;
+            delete payload.top_p;
+            delete payload.top_k;
+            return;
+        }
+    }
     if (thinkingBudget === 0 || reasoningEffort === 'none') {
         payload.thinking = { type: 'disabled' };
-        return;
-    }
-    if (thinkingBudget === undefined && reasoningEffort && /minimax[-_.]?m3/i.test(lower)) {
-        payload.thinking = { type: 'adaptive' };
-        delete payload.temperature;
-        delete payload.top_p;
-        delete payload.top_k;
         return;
     }
     if (usesAdaptiveThinking(modelName) && reasoningEffort) {

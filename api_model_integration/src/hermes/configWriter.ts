@@ -29,14 +29,15 @@ import {
 import { normalizeGeminiBaseUrl } from './geminiNativeAdapter';
 import { getEnvPreferDotEnv, hasUsableSecret, loadHermesDotEnv } from './dotenv';
 import { parseYaml } from './yamlParser';
-import { loadHermesModels, parseThinkingLevels, stripTrailingThinkingSuffix } from './configLoader';
+import {
+  invalidateHermesModelsCache,
+  loadHermesModels,
+  parseThinkingLevels,
+  stripTrailingThinkingSuffix,
+} from './configLoader';
 import type { NativeModelRole } from '../proxy/modelCatalog';
 import { lookupCachedSupportedEfforts, readDiscoveryCache, type DiscoveredModel } from './modelDiscovery';
-import {
-  configureReasoningPolicyStorage,
-  getProviderEffortRouteMap,
-  type EffortRoutePreview,
-} from './reasoningPolicy';
+import { configureReasoningPolicyStorage, getProviderEffortRouteMap, type EffortRoutePreview } from './reasoningPolicy';
 
 export type LogicalThinkingMode = 'multi' | 'fixed' | 'off';
 
@@ -89,9 +90,7 @@ export function maskSecret(secret: string): string {
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function asString(value: unknown): string {
@@ -113,6 +112,7 @@ function writeFileAtomic(filename: string, contents: string, mode = 0o600): void
   try {
     fs.writeFileSync(temp, contents, { encoding: 'utf8', mode, flag: 'wx' });
     fs.renameSync(temp, filename);
+    invalidateHermesModelsCache(path.dirname(filename));
   } finally {
     if (fs.existsSync(temp)) fs.unlinkSync(temp);
   }
@@ -328,7 +328,11 @@ function extractYamlLeadingComments(raw: string): string {
   return comments.length ? comments.join('\n') + '\n\n' : '';
 }
 
-function resolveWritableYamlPath(dataDirectory: string): { yamlPath: string; doc: Record<string, unknown>; header: string } {
+function resolveWritableYamlPath(dataDirectory: string): {
+  yamlPath: string;
+  doc: Record<string, unknown>;
+  header: string;
+} {
   const primary = path.join(dataDirectory, 'hermes_models.yaml');
   const legacyAlt = path.join(dataDirectory, 'models.yaml');
   const target = fs.existsSync(primary) ? primary : fs.existsSync(legacyAlt) ? legacyAlt : primary;
@@ -499,7 +503,8 @@ function summarizeSelectedModel(
   baseUrl: string,
   preserveNamespace = false,
 ): SelectedModelState {
-  const externalModelName = asString(meta.model ?? meta.external_model_name ?? meta.externalModelName ?? meta.id) || modelKey;
+  const externalModelName =
+    asString(meta.model ?? meta.external_model_name ?? meta.externalModelName ?? meta.id) || modelKey;
   const format = apiModeToFormat(apiMode);
   const defaultDisplayName = formatCompactModelDisplayName({
     modelKey,
@@ -556,7 +561,13 @@ function summarizeSelectedModel(
   } else if (rawEffort === 'none') {
     thinkingMode = 'off';
     supportsThinking = false;
-  } else if (rawEffort === 'low' || rawEffort === 'medium' || rawEffort === 'high' || rawEffort === 'xhigh' || rawEffort === 'max') {
+  } else if (
+    rawEffort === 'low' ||
+    rawEffort === 'medium' ||
+    rawEffort === 'high' ||
+    rawEffort === 'xhigh' ||
+    rawEffort === 'max'
+  ) {
     thinkingMode = 'fixed';
     fixedEffort = rawEffort;
     thinkingLevels = [rawEffort];
@@ -607,7 +618,13 @@ function summarizeSelectedModel(
     ...(fixedEffort ? { fixedEffort } : {}),
     variantCount,
     ...(nativeRoles.length > 0 ? { nativeRoles } : {}),
-    effortRoutes: getProviderEffortRouteMap(providerId, externalModelName, normalizedBaseUrl, format, discoveredEfforts),
+    effortRoutes: getProviderEffortRouteMap(
+      providerId,
+      externalModelName,
+      normalizedBaseUrl,
+      format,
+      discoveredEfforts,
+    ),
   };
 }
 
@@ -661,14 +678,19 @@ function buildStateFromEntry(
 
   const cache = resolvedUrl ? readDiscoveryCache(dataDirectory, scopeKey, resolvedUrl, secret) : undefined;
   const isBaseUrlOverridden = Boolean(
-    resolvedUrl && defaultBaseUrl && resolvedUrl.replace(/\/+$/, '').toLowerCase() !== defaultBaseUrl.replace(/\/+$/, '').toLowerCase(),
+    resolvedUrl &&
+    defaultBaseUrl &&
+    resolvedUrl.replace(/\/+$/, '').toLowerCase() !== defaultBaseUrl.replace(/\/+$/, '').toLowerCase(),
   );
 
   return {
     scopeKey,
     providerId,
     name: displayName,
-    description: asString(entry.description) || preset?.description || (isCustom ? `自定义中转节点 (${resolvedUrl || '未填 URL'})` : ''),
+    description:
+      asString(entry.description) ||
+      preset?.description ||
+      (isCustom ? `自定义中转节点 (${resolvedUrl || '未填 URL'})` : ''),
     apiMode,
     baseUrl: resolvedUrl,
     defaultBaseUrl,
@@ -681,7 +703,9 @@ function buildStateFromEntry(
     isCustom,
     enabled: entry.enabled !== false,
     selectedModels,
-    ...(cache ? { cachedModels: cache.models, cachedFetchedAt: cache.fetchedAt, cachedUsedFallback: cache.usedFallback } : {}),
+    ...(cache
+      ? { cachedModels: cache.models, cachedFetchedAt: cache.fetchedAt, cachedUsedFallback: cache.usedFallback }
+      : {}),
   };
 }
 
@@ -738,7 +762,9 @@ export function listProviderStates(dataDirectory: string): ProviderUiState[] {
       apiMode: preset.apiMode,
       baseUrl: effectiveUrl,
       defaultBaseUrl: preset.defaultBaseUrl,
-      isBaseUrlOverridden: Boolean(envBase && envBase.replace(/\/+$/, '') !== preset.defaultBaseUrl.replace(/\/+$/, '')),
+      isBaseUrlOverridden: Boolean(
+        envBase && envBase.replace(/\/+$/, '') !== preset.defaultBaseUrl.replace(/\/+$/, ''),
+      ),
       keyEnv,
       keyRequired: preset.keyRequired,
       hasApiKey: Boolean(secret),
@@ -747,7 +773,9 @@ export function listProviderStates(dataDirectory: string): ProviderUiState[] {
       isCustom: false,
       enabled: true,
       selectedModels: [],
-      ...(cache ? { cachedModels: cache.models, cachedFetchedAt: cache.fetchedAt, cachedUsedFallback: cache.usedFallback } : {}),
+      ...(cache
+        ? { cachedModels: cache.models, cachedFetchedAt: cache.fetchedAt, cachedUsedFallback: cache.usedFallback }
+        : {}),
     });
   }
 
@@ -779,7 +807,9 @@ export function resolveProviderSecretForDiscovery(
     entry = doc.custom_providers.map(asRecord).find((item) => item && asString(item.name) === scopeKey);
   }
 
-  const rawYamlUrl = entry ? expandEnvRefs(asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api), dotEnv) : '';
+  const rawYamlUrl = entry
+    ? expandEnvRefs(asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api), dotEnv)
+    : '';
   const providerId = inferBuiltinProviderId(scopeKey, entry, rawYamlUrl);
   const preset = getHermesProvider(providerId);
   const { claimedKeyEnvs, claimedBaseEnvs } = collectClaimedEnvs(doc, scopeKey);
@@ -873,7 +903,10 @@ export interface SaveCredentialsInput {
   apiMode?: HermesApiMode;
 }
 
-export function saveProviderCredentials(dataDirectory: string, input: SaveCredentialsInput): ProviderUiState | undefined {
+export function saveProviderCredentials(
+  dataDirectory: string,
+  input: SaveCredentialsInput,
+): ProviderUiState | undefined {
   const scopeKey = asString(input.scopeKey);
   if (!scopeKey) throw new Error('Provider scopeKey is required.');
   const dotEnv = loadHermesDotEnv(dataDirectory);
@@ -992,15 +1025,27 @@ export function saveProviderCredentials(dataDirectory: string, input: SaveCreden
 
   // If clearing credentials on an unconfigured provider with no models, clean up empty stub.
   const modelsCount = Object.keys(
-    normalizeModelsObject(entry.models, asString(entry.model ?? entry.default_model ?? entry.defaultModel) || undefined),
+    normalizeModelsObject(
+      entry.models,
+      asString(entry.model ?? entry.default_model ?? entry.defaultModel) || undefined,
+    ),
   ).length;
   const updatedDotEnv = loadHermesDotEnv(dataDirectory);
   const { secret: nextSecret } = resolveKeyEnvForProvider(scopeKey, providerId, entry, updatedDotEnv, isCustom);
   const nextBase = expandEnvRefs(asString(entry.base_url), updatedDotEnv);
   const isOverridden = Boolean(
-    preset?.defaultBaseUrl && nextBase && nextBase.replace(/\/+$/, '').toLowerCase() !== preset.defaultBaseUrl.replace(/\/+$/, '').toLowerCase(),
+    preset?.defaultBaseUrl &&
+    nextBase &&
+    nextBase.replace(/\/+$/, '').toLowerCase() !== preset.defaultBaseUrl.replace(/\/+$/, '').toLowerCase(),
   );
-  if (!isCustom && modelsCount === 0 && !nextSecret && !isOverridden && doc.providers && typeof doc.providers === 'object') {
+  if (
+    !isCustom &&
+    modelsCount === 0 &&
+    !nextSecret &&
+    !isOverridden &&
+    doc.providers &&
+    typeof doc.providers === 'object'
+  ) {
     delete (doc.providers as Record<string, unknown>)[scopeKey];
   }
 

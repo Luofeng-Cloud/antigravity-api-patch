@@ -1669,7 +1669,7 @@
       const el = spans[i];
       if (el.children.length > 0) continue;
       const txt = (el.textContent || '').trim();
-      if (txt === '主题模式' || txt === 'Theme') {
+      if (txt === '主题模式' || txt === '主题' || txt === '主題' || txt === 'Theme') {
         themeAnchor = el;
         break;
       }
@@ -2939,7 +2939,7 @@
       if (execRow) {
         const lblEl = execRow.querySelector('[data-ag-executor-model="1"]');
         if (lblEl && nextLabel) lblEl.textContent = nextLabel;
-        if (nextLabel) execRow.setAttribute('title', 'Executor: ' + nextLabel);
+        if (execRow.hasAttribute('title')) execRow.removeAttribute('title');
       }
       closeAllExecutorSubmenus();
       if (modelSelectorCtx && typeof modelSelectorCtx.setIsOpen === 'function') {
@@ -3381,9 +3381,8 @@
     if (modelSpan && modelSpan.textContent !== labelText) {
       modelSpan.textContent = labelText;
     }
-    const nextTitle = 'Executor: ' + labelText;
-    if (execRow.getAttribute('title') !== nextTitle) {
-      execRow.setAttribute('title', nextTitle);
+    if (execRow.hasAttribute('title')) {
+      execRow.removeAttribute('title');
     }
   }
 
@@ -3445,16 +3444,23 @@
       window.__ag_exec_menu_observer = null;
     }
     if (!document.body || typeof MutationObserver === 'undefined') return;
+    const CHAT_STREAM_SKIP_SELECTOR = '[data-testid="autoscroll-viewport"], [data-markdown-root], .prose';
     const obs = new MutationObserver((mutations) => {
       let needsSync = false;
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
         if (m.type !== 'childList') continue;
+        if (activeExecSubmenuEl && m.removedNodes.length > 0 && (!activeExecAnchorRow || !activeExecAnchorRow.isConnected)) {
+          needsSync = true;
+          break;
+        }
+        if (m.addedNodes.length === 0) continue;
         if (
           m.target &&
           m.target.nodeType === 1 &&
           m.target.closest &&
-          m.target.closest('[data-ag-executor-submenu="1"], [data-ag-executor-effort-menu="1"], [data-ag-executor-row="1"]')
+          (m.target.closest(CHAT_STREAM_SKIP_SELECTOR) ||
+            m.target.closest('[data-ag-executor-submenu="1"], [data-ag-executor-effort-menu="1"], [data-ag-executor-row="1"]'))
         ) {
           continue;
         }
@@ -3473,10 +3479,6 @@
           }
         }
         if (needsSync) break;
-        if (activeExecSubmenuEl && m.removedNodes.length > 0 && (!activeExecAnchorRow || !activeExecAnchorRow.isConnected)) {
-          needsSync = true;
-          break;
-        }
       }
       if (needsSync) scheduleExecutorMenuSync();
     });
@@ -4343,6 +4345,11 @@
       fallbackTimer = setTimeout(flushTranslations, 80);
     }
 
+    const TOOLTIP_CHAT_STREAM_SKIP_SELECTOR = '[data-testid="autoscroll-viewport"], [data-markdown-root], .prose';
+    function isInsideChatStreamArea(el) {
+      return !!(el && el.nodeType === 1 && el.closest && el.closest(TOOLTIP_CHAT_STREAM_SKIP_SELECTOR));
+    }
+
     function handleTooltipMutation(m) {
       if (m.type === 'attributes') {
         if (m.attributeName === 'aria-describedby' && m.target && m.target.nodeType === 1) {
@@ -4358,11 +4365,13 @@
         return;
       }
       if (m.type === 'characterData') {
-        if (m.target && m.target.parentElement) tagModelSelectorTooltip(m.target.parentElement);
+        const parentEl = m.target && m.target.parentElement;
+        if (parentEl && !isInsideChatStreamArea(parentEl)) tagModelSelectorTooltip(parentEl);
         return;
       }
       if (m.type === 'childList') {
         if (m.target && m.target.nodeType === 1) {
+          if (isInsideChatStreamArea(m.target)) return;
           tagModelSelectorTooltip(m.target);
         }
         for (let j = 0; j < m.addedNodes.length; j++) {

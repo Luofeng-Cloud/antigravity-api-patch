@@ -9,7 +9,11 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { listenProxy } from '../proxy/listen';
 import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
-import { DEFAULT_NATIVE_ORCHESTRATOR_ROLES, mergeOrchestratorModelRoles } from '../proxy/modelCatalog';
+import {
+  DEFAULT_NATIVE_ORCHESTRATOR_ROLES,
+  EXTRA_NATIVE_ORCHESTRATOR_ROLES,
+  mergeOrchestratorModelRoles,
+} from '../proxy/modelCatalog';
 import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelIdentity from '../modelIdentity';
@@ -285,7 +289,12 @@ describe('mergeOrchestratorModelRoles', () => {
 
     // Case 1: upstream omits orchestrator-model-roles but enables use-aicode-mendel
     const synth = mergeOrchestratorModelRoles(
-      { flags: [{ name: 'use-aicode-mendel', boolValue: true }, { name: 'other', boolValue: true }] },
+      {
+        flags: [
+          { name: 'use-aicode-mendel', boolValue: true },
+          { name: 'other', boolValue: true },
+        ],
+      },
       roles,
     );
     expect(synth.changed).toBe(true);
@@ -310,10 +319,7 @@ describe('mergeOrchestratorModelRoles', () => {
     expect(existing.changed).toBe(true);
     const existingFlags = (existing.payload as { flags: Record<string, unknown>[] }).flags;
     expect(existingFlags[0]).toEqual({ name: 'use-aicode-mendel', bool_value: false });
-    expect(JSON.parse(existingFlags[1].string_value as string).executors).toEqual([
-      'gemini-4-hydrogen',
-      'custom-mimo',
-    ]);
+    expect(JSON.parse(existingFlags[1].string_value as string).executors).toEqual(['gemini-4-hydrogen', 'custom-mimo']);
 
     // Case 3: role IDs already present, but use-aicode-mendel flipped to true -> still pins to false
     const alreadyMerged = mergeOrchestratorModelRoles(
@@ -439,7 +445,7 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     ...extra,
   });
 
-  it('forwards /v1internal:listExperiments untouched and allocates no identities when no enabled model opts in', async () => {
+  it('exposes all built-in native models and allocates no identities when no enabled custom model opts in', async () => {
     const rawUpstream = JSON.stringify({
       flags: [
         {
@@ -467,9 +473,39 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     for (let poll = 0; poll < 3; poll++) {
       const result = await post(`${proxy.url}/v1internal:listExperiments`);
       expect(result.status).toBe(200);
-      expect(result.body.toString('utf8')).toBe(rawUpstream);
+      const parsed = JSON.parse(result.body.toString('utf8')) as { flags: Record<string, unknown>[] };
+      expect(parsed.flags[1]).toEqual({ name: 'use-aicode-mendel', boolValue: false });
+      expect(JSON.parse(parsed.flags[0].stringValue as string)).toEqual({
+        orchestrators: ['gemini-4-neon', ...EXTRA_NATIVE_ORCHESTRATOR_ROLES.orchestrators],
+        executors: ['gemini-4-hydrogen', ...EXTRA_NATIVE_ORCHESTRATOR_ROLES.executors],
+      });
     }
-    // Even with a disabled model carrying nativeRoles, no identity lock/file is created.
+    // Even with built-in role expansion and a disabled model carrying nativeRoles, no identity lock/file is created.
+    expect(fs.readdirSync(proxy.directory).filter((name) => name.startsWith('custom_model_identities'))).toEqual([]);
+  });
+
+  it('synthesizes orchestrator-model-roles with all built-in models when upstream omits it and no custom model opts in', async () => {
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ flags: [{ name: 'use-aicode-mendel', boolValue: true }] }));
+      });
+    });
+    const proxy = await proxyFixture(upstream, []);
+
+    const result = await post(`${proxy.url}/v1internal:listExperiments`);
+    expect(result.status).toBe(200);
+    const flags = (JSON.parse(result.body.toString('utf8')) as { flags: Record<string, unknown>[] }).flags;
+    expect(flags[0]).toEqual({ name: 'use-aicode-mendel', boolValue: false });
+    expect(flags[1].name).toBe('orchestrator-model-roles');
+    expect(JSON.parse(flags[1].stringValue as string)).toEqual({
+      orchestrators: [
+        ...DEFAULT_NATIVE_ORCHESTRATOR_ROLES.orchestrators,
+        ...EXTRA_NATIVE_ORCHESTRATOR_ROLES.orchestrators,
+      ],
+      executors: [...DEFAULT_NATIVE_ORCHESTRATOR_ROLES.executors, ...EXTRA_NATIVE_ORCHESTRATOR_ROLES.executors],
+    });
     expect(fs.readdirSync(proxy.directory).filter((name) => name.startsWith('custom_model_identities'))).toEqual([]);
   });
 
@@ -547,10 +583,16 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     expect(roles.orchestrators).toEqual([
       'gemini-4-neon',
       'claude-opus-5-5',
+      ...EXTRA_NATIVE_ORCHESTRATOR_ROLES.orchestrators,
       'custom-planner-alpha',
       'custom-dual-gamma',
     ]);
-    expect(roles.executors).toEqual(['gemini-4-hydrogen', 'custom-worker-beta', 'custom-dual-gamma']);
+    expect(roles.executors).toEqual([
+      'gemini-4-hydrogen',
+      ...EXTRA_NATIVE_ORCHESTRATOR_ROLES.executors,
+      'custom-worker-beta',
+      'custom-dual-gamma',
+    ]);
 
     for (const id of ['custom-planner-alpha', 'custom-worker-beta', 'custom-dual-gamma']) {
       expect(catalogModels).toContain(id);
@@ -593,7 +635,11 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     expect(expRes.headers['content-encoding']).toBeUndefined();
     const parsed = JSON.parse(expRes.body.toString('utf8')) as { flags: Record<string, unknown>[] };
     const roles = JSON.parse(parsed.flags[0].stringValue as string) as { orchestrators: string[] };
-    expect(roles.orchestrators).toEqual(['gemini-4-neon', 'custom-planner-gzip']);
+    expect(roles.orchestrators).toEqual([
+      'gemini-4-neon',
+      ...EXTRA_NATIVE_ORCHESTRATOR_ROLES.orchestrators,
+      'custom-planner-gzip',
+    ]);
   });
 
   it('synthesizes missing flag on 200 and passes malformed JSON and non-200 responses through unchanged', async () => {
@@ -621,8 +667,12 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     expect(synthFlags).toHaveLength(2);
     expect(synthFlags[1].name).toBe('orchestrator-model-roles');
     expect(JSON.parse(synthFlags[1].stringValue as string)).toEqual({
-      orchestrators: [...DEFAULT_NATIVE_ORCHESTRATOR_ROLES.orchestrators, 'custom-planner-alpha'],
-      executors: [...DEFAULT_NATIVE_ORCHESTRATOR_ROLES.executors],
+      orchestrators: [
+        ...DEFAULT_NATIVE_ORCHESTRATOR_ROLES.orchestrators,
+        ...EXTRA_NATIVE_ORCHESTRATOR_ROLES.orchestrators,
+        'custom-planner-alpha',
+      ],
+      executors: [...DEFAULT_NATIVE_ORCHESTRATOR_ROLES.executors, ...EXTRA_NATIVE_ORCHESTRATOR_ROLES.executors],
     });
 
     for (const expected of responses.slice(1)) {

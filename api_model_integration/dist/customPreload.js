@@ -36,6 +36,89 @@ const hermesAPI = {
     toggleModel: (payload) => electron_1.ipcRenderer.invoke('hermes:toggle-model', payload),
     updateModelThinking: (payload) => electron_1.ipcRenderer.invoke('hermes:update-model-thinking', payload),
 };
+const MENDEL_POLLER_CAPTURE_SCRIPT = `(function () {
+  try {
+    if (window.__agMendelPollerInstalled) return;
+    window.__agMendelPollerInstalled = true;
+    var pollers = [];
+    window.__agMendelPollers = pollers;
+    var origSetInterval = window.setInterval;
+    var origClearInterval = window.clearInterval;
+    var origSetTimeout = window.setTimeout;
+    var origClearTimeout = window.clearTimeout;
+    var restored = false;
+    var restoreTimers = function () {
+      if (restored) return;
+      restored = true;
+      try {
+        if (window.setInterval === wrappedSetInterval) window.setInterval = origSetInterval;
+        if (window.clearInterval === wrappedClearInterval) window.clearInterval = origClearInterval;
+      } catch (_e) {}
+    };
+    var wrappedSetInterval = function (fn, delay) {
+      var id = origSetInterval.apply(window, arguments);
+      try {
+        if (Number(delay) === 300000 && typeof fn === 'function') {
+          var src = Function.prototype.toString.call(fn);
+          if (src.indexOf('visibilityState') === -1) {
+            pollers.push({ id: id, fn: fn });
+          }
+        }
+      } catch (_e) {}
+      return id;
+    };
+    var wrappedClearInterval = function (id) {
+      try {
+        for (var i = pollers.length - 1; i >= 0; i--) {
+          if (pollers[i].id === id) pollers.splice(i, 1);
+        }
+      } catch (_e) {}
+      return origClearInterval.apply(window, arguments);
+    };
+    window.setInterval = wrappedSetInterval;
+    window.clearInterval = wrappedClearInterval;
+    var restoreTimer = origSetTimeout.call(window, restoreTimers, 30000);
+    window.__agMendelPollerCleanup = function () {
+      try {
+        origClearTimeout.call(window, restoreTimer);
+      } catch (_e) {}
+      restoreTimers();
+      pollers.length = 0;
+    };
+  } catch (_e) {}
+})();`;
+function isLoopbackHubLocation() {
+    try {
+        if (typeof window === 'undefined' || !window.location)
+            return false;
+        const href = typeof window.location.href === 'string' ? window.location.href : '';
+        if (href) {
+            const parsed = new URL(href);
+            return ((parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+                (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost'));
+        }
+        const proto = typeof window.location.protocol === 'string' ? window.location.protocol : '';
+        const host = typeof window.location.hostname === 'string' ? window.location.hostname : '';
+        return (proto === 'http:' || proto === 'https:') && (host === '127.0.0.1' || host === 'localhost');
+    }
+    catch {
+        return false;
+    }
+}
+function installMendelPollerCapture() {
+    try {
+        if (!isLoopbackHubLocation())
+            return;
+        const frame = electron_1.webFrame;
+        if (typeof frame?.executeJavaScript !== 'function')
+            return;
+        void Promise.resolve(frame.executeJavaScript(MENDEL_POLLER_CAPTURE_SCRIPT)).catch(() => undefined);
+    }
+    catch {
+        /* ignore */
+    }
+}
+installMendelPollerCapture();
 window.addEventListener('DOMContentLoaded', () => {
     let renderVersion = 0;
     let activeTab = 'models';
@@ -421,7 +504,9 @@ window.addEventListener('DOMContentLoaded', () => {
                 });
                 controls.append(modeSelect);
                 if (effectiveMode === 'multi') {
-                    const levels = new Set(selectedMeta?.thinkingLevels?.length ? selectedMeta.thinkingLevels : g.thinkingLevels || ['low', 'medium', 'high', 'xhigh']);
+                    const levels = new Set(selectedMeta?.thinkingLevels?.length
+                        ? selectedMeta.thinkingLevels
+                        : g.thinkingLevels || ['low', 'medium', 'high', 'xhigh']);
                     const effortRoutes = selectedMeta?.effortRoutes;
                     const levelsBox = element('div', 'agy-levels-box');
                     for (const lvl of ALL_THINKING_LEVELS) {
@@ -1408,7 +1493,11 @@ window.addEventListener('DOMContentLoaded', () => {
                 if (inp.type === 'hidden' || inp.type === 'checkbox' || inp.type === 'radio')
                     return false;
                 const r = inp.getBoundingClientRect();
-                return r.width >= 100 && r.height >= 18 && r.height <= 46 && r.bottom <= holeRect.top + 20 && r.top >= holeRect.top - 110;
+                return (r.width >= 100 &&
+                    r.height >= 18 &&
+                    r.height <= 46 &&
+                    r.bottom <= holeRect.top + 20 &&
+                    r.top >= holeRect.top - 110);
             });
             if (inputs.length > 0) {
                 bestPane = pane;
@@ -1429,7 +1518,12 @@ window.addEventListener('DOMContentLoaded', () => {
                 if (btn.id === 'agy-browser-translate-btn')
                     return false;
                 const r = btn.getBoundingClientRect();
-                return r.width >= 18 && r.width <= 44 && r.height >= 18 && r.height <= 44 && r.bottom <= holeRect.top + 16 && r.top >= holeRect.top - 100;
+                return (r.width >= 18 &&
+                    r.width <= 44 &&
+                    r.height >= 18 &&
+                    r.height <= 44 &&
+                    r.bottom <= holeRect.top + 16 &&
+                    r.top >= holeRect.top - 100);
             });
             if (buttons.length >= 3) {
                 const rightGroup = buttons.filter((b) => b.getBoundingClientRect().left > holeRect.left + holeRect.width * 0.45);
@@ -1735,8 +1829,9 @@ window.addEventListener('DOMContentLoaded', () => {
             const groupKey = item.slug.slice(0, -suffix.length);
             if (!groupKey)
                 continue;
-            const cleanName = item.displayName.replace(/\s*\((?:low|medium|high|xhigh|extra(?:\s+high)?|max)(?:\s+thinking)?\)\s*$/i, '').trim() ||
-                item.displayName;
+            const cleanName = item.displayName
+                .replace(/\s*\((?:low|medium|high|xhigh|extra(?:\s+high)?|max)(?:\s+thinking)?\)\s*$/i, '')
+                .trim() || item.displayName;
             let grp = groups.get(groupKey);
             if (!grp) {
                 grp = { displayName: cleanName, levels: new Set() };

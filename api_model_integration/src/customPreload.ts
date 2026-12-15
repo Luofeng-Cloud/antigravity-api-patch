@@ -2,7 +2,7 @@
  * Hermes-style model configuration & discovery panel, thinking-level submenu expansion,
  * revert anti-deadlock guard, and model catalog injection. Sandboxed preloads require Electron only.
  */
-import { ipcRenderer } from 'electron';
+import { ipcRenderer, webFrame } from 'electron';
 
 interface HermesModelSummary {
   name: string;
@@ -185,6 +185,90 @@ const hermesAPI = {
   updateModelThinking: (payload: Record<string, unknown>): Promise<ProvidersResponse> =>
     ipcRenderer.invoke('hermes:update-model-thinking', payload),
 };
+
+const MENDEL_POLLER_CAPTURE_SCRIPT = `(function () {
+  try {
+    if (window.__agMendelPollerInstalled) return;
+    window.__agMendelPollerInstalled = true;
+    var pollers = [];
+    window.__agMendelPollers = pollers;
+    var origSetInterval = window.setInterval;
+    var origClearInterval = window.clearInterval;
+    var origSetTimeout = window.setTimeout;
+    var origClearTimeout = window.clearTimeout;
+    var restored = false;
+    var restoreTimers = function () {
+      if (restored) return;
+      restored = true;
+      try {
+        if (window.setInterval === wrappedSetInterval) window.setInterval = origSetInterval;
+        if (window.clearInterval === wrappedClearInterval) window.clearInterval = origClearInterval;
+      } catch (_e) {}
+    };
+    var wrappedSetInterval = function (fn, delay) {
+      var id = origSetInterval.apply(window, arguments);
+      try {
+        if (Number(delay) === 300000 && typeof fn === 'function') {
+          var src = Function.prototype.toString.call(fn);
+          if (src.indexOf('visibilityState') === -1) {
+            pollers.push({ id: id, fn: fn });
+          }
+        }
+      } catch (_e) {}
+      return id;
+    };
+    var wrappedClearInterval = function (id) {
+      try {
+        for (var i = pollers.length - 1; i >= 0; i--) {
+          if (pollers[i].id === id) pollers.splice(i, 1);
+        }
+      } catch (_e) {}
+      return origClearInterval.apply(window, arguments);
+    };
+    window.setInterval = wrappedSetInterval;
+    window.clearInterval = wrappedClearInterval;
+    var restoreTimer = origSetTimeout.call(window, restoreTimers, 30000);
+    window.__agMendelPollerCleanup = function () {
+      try {
+        origClearTimeout.call(window, restoreTimer);
+      } catch (_e) {}
+      restoreTimers();
+      pollers.length = 0;
+    };
+  } catch (_e) {}
+})();`;
+
+function isLoopbackHubLocation(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.location) return false;
+    const href = typeof window.location.href === 'string' ? window.location.href : '';
+    if (href) {
+      const parsed = new URL(href);
+      return (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+      );
+    }
+    const proto = typeof window.location.protocol === 'string' ? window.location.protocol : '';
+    const host = typeof window.location.hostname === 'string' ? window.location.hostname : '';
+    return (proto === 'http:' || proto === 'https:') && (host === '127.0.0.1' || host === 'localhost');
+  } catch {
+    return false;
+  }
+}
+
+function installMendelPollerCapture(): void {
+  try {
+    if (!isLoopbackHubLocation()) return;
+    const frame = webFrame as unknown as { executeJavaScript?: (code: string) => Promise<unknown> } | undefined;
+    if (typeof frame?.executeJavaScript !== 'function') return;
+    void Promise.resolve(frame.executeJavaScript(MENDEL_POLLER_CAPTURE_SCRIPT)).catch(() => undefined);
+  } catch {
+    /* ignore */
+  }
+}
+
+installMendelPollerCapture();
 
 window.addEventListener('DOMContentLoaded', () => {
   let renderVersion = 0;
@@ -515,8 +599,7 @@ window.addEventListener('DOMContentLoaded', () => {
             : 'off';
 
       const fixedKey = selectedMeta?.fixedEffort || g.reasoningEffort || 'high';
-      const fixedRouteBadge =
-        effectiveMode === 'fixed' ? selectedMeta?.effortRoutes?.[fixedKey]?.badgeText : undefined;
+      const fixedRouteBadge = effectiveMode === 'fixed' ? selectedMeta?.effortRoutes?.[fixedKey]?.badgeText : undefined;
 
       const thinkingBadgeText =
         effectiveMode === 'multi'
@@ -667,7 +750,9 @@ window.addEventListener('DOMContentLoaded', () => {
 
         if (effectiveMode === 'multi') {
           const levels = new Set(
-            selectedMeta?.thinkingLevels?.length ? selectedMeta.thinkingLevels : g.thinkingLevels || ['low', 'medium', 'high', 'xhigh'],
+            selectedMeta?.thinkingLevels?.length
+              ? selectedMeta.thinkingLevels
+              : g.thinkingLevels || ['low', 'medium', 'high', 'xhigh'],
           );
           const effortRoutes = selectedMeta?.effortRoutes;
           const levelsBox = element('div', 'agy-levels-box');
@@ -916,7 +1001,10 @@ window.addEventListener('DOMContentLoaded', () => {
             if (res.provider?.scopeKey) expandedProviders.add(res.provider.scopeKey);
             triggerNativeModelRefresh(res.liveRefresh);
             updatePanelVisuals();
-            setStatus(statusEl, formatStatusWithSync(`已保存自定义节点「${nameInput.value.trim()}」。`, res.liveRefresh));
+            setStatus(
+              statusEl,
+              formatStatusWithSync(`已保存自定义节点「${nameInput.value.trim()}」。`, res.liveRefresh),
+            );
           },
           statusEl,
           true,
@@ -1007,11 +1095,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
         const urlField = element('div', 'agy-field');
         urlField.append(
-          element(
-            'span',
-            'agy-muted',
-            `Base URL 覆盖${p.defaultBaseUrl ? `（默认：${p.defaultBaseUrl}）` : ''}`,
-          ),
+          element('span', 'agy-muted', `Base URL 覆盖${p.defaultBaseUrl ? `（默认：${p.defaultBaseUrl}）` : ''}`),
         );
         const urlInput = element('input', 'agy-input');
         urlInput.type = 'url';
@@ -1254,11 +1338,14 @@ window.addEventListener('DOMContentLoaded', () => {
             const onlyChat = providerChatOnlyFilter.get(p.scopeKey) ?? true;
             const visibleItems = combinedList.filter((m) => {
               if (onlyChat && !m.isChatModel && !selectedMap.has(m.id)) return false;
-              if (fq && !m.id.toLowerCase().includes(fq) && !(m.displayName || '').toLowerCase().includes(fq)) return false;
+              if (fq && !m.id.toLowerCase().includes(fq) && !(m.displayName || '').toLowerCase().includes(fq))
+                return false;
               return true;
             });
             if (!visibleItems.length) {
-              checklist.append(element('div', 'agy-muted', '当前筛选条件下无匹配模型（可取消勾选“仅显示对话模型”查看全部）。'));
+              checklist.append(
+                element('div', 'agy-muted', '当前筛选条件下无匹配模型（可取消勾选“仅显示对话模型”查看全部）。'),
+              );
               return;
             }
             for (const m of visibleItems) {
@@ -1319,7 +1406,8 @@ window.addEventListener('DOMContentLoaded', () => {
               const metaWrap = element('span', 'agy-inline');
               if (m.supportsThinking) metaWrap.append(element('span', 'agy-badge', '思考'));
               if (m.supportsVision) metaWrap.append(element('span', 'agy-badge', '视觉'));
-              if (m.contextWindow) metaWrap.append(element('span', 'agy-badge', `${Math.round(m.contextWindow / 1024)}K`));
+              if (m.contextWindow)
+                metaWrap.append(element('span', 'agy-badge', `${Math.round(m.contextWindow / 1024)}K`));
               if (selected?.thinkingMode === 'multi') {
                 metaWrap.append(element('span', 'agy-badge agy-badge-blue', `${selected.variantCount}档菜单`));
               }
@@ -1683,7 +1771,10 @@ window.addEventListener('DOMContentLoaded', () => {
     svg.appendChild(rightBox);
 
     const wenTop = document.createElementNS(NS, 'path');
-    wenTop.setAttribute('d', 'M13.3 13.4h5.6M16.1 11.7v1.7M17.8 13.4c-.45 1.9-1.65 3.45-3.65 4.35M14.7 14.3c.65 1.45 1.75 2.65 3.35 3.45');
+    wenTop.setAttribute(
+      'd',
+      'M13.3 13.4h5.6M16.1 11.7v1.7M17.8 13.4c-.45 1.9-1.65 3.45-3.65 4.35M14.7 14.3c.65 1.45 1.75 2.65 3.35 3.45',
+    );
     wenTop.setAttribute('stroke', 'currentColor');
     wenTop.setAttribute('stroke-width', '1.45');
     wenTop.setAttribute('stroke-linecap', 'round');
@@ -1734,7 +1825,9 @@ window.addEventListener('DOMContentLoaded', () => {
       const cs = window.getComputedStyle(cur);
       const radius = parseFloat(cs.borderRadius) || 0;
       const borderW = parseFloat(cs.borderTopWidth) || 0;
-      const hasBg = Boolean(cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent');
+      const hasBg = Boolean(
+        cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent',
+      );
       if (r.height >= 24 && r.height <= 48 && radius >= 10 && (borderW > 0 || hasBg)) {
         bestPill = cur;
       }
@@ -1773,7 +1866,9 @@ window.addEventListener('DOMContentLoaded', () => {
     urlInput?: HTMLInputElement;
   } | null {
     if (typeof document === 'undefined' || !document.body) return null;
-    const holes = Array.from(document.querySelectorAll<HTMLElement>('[data-browser-hole]:not([data-browser-hole="false"])'));
+    const holes = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-browser-hole]:not([data-browser-hole="false"])'),
+    );
     let activeHole: HTMLElement | null = null;
     let holeRect: DOMRect | null = null;
     for (const hole of holes) {
@@ -1794,7 +1889,13 @@ window.addEventListener('DOMContentLoaded', () => {
       const inputs = Array.from(pane.querySelectorAll<HTMLInputElement>('input')).filter((inp) => {
         if (inp.type === 'hidden' || inp.type === 'checkbox' || inp.type === 'radio') return false;
         const r = inp.getBoundingClientRect();
-        return r.width >= 100 && r.height >= 18 && r.height <= 46 && r.bottom <= holeRect!.top + 20 && r.top >= holeRect!.top - 110;
+        return (
+          r.width >= 100 &&
+          r.height >= 18 &&
+          r.height <= 46 &&
+          r.bottom <= holeRect!.top + 20 &&
+          r.top >= holeRect!.top - 110
+        );
       });
       if (inputs.length > 0) {
         bestPane = pane;
@@ -1815,10 +1916,19 @@ window.addEventListener('DOMContentLoaded', () => {
       const buttons = Array.from(pane.querySelectorAll<HTMLButtonElement>('button')).filter((btn) => {
         if (btn.id === 'agy-browser-translate-btn') return false;
         const r = btn.getBoundingClientRect();
-        return r.width >= 18 && r.width <= 44 && r.height >= 18 && r.height <= 44 && r.bottom <= holeRect!.top + 16 && r.top >= holeRect!.top - 100;
+        return (
+          r.width >= 18 &&
+          r.width <= 44 &&
+          r.height >= 18 &&
+          r.height <= 44 &&
+          r.bottom <= holeRect!.top + 16 &&
+          r.top >= holeRect!.top - 100
+        );
       });
       if (buttons.length >= 3) {
-        const rightGroup = buttons.filter((b) => b.getBoundingClientRect().left > holeRect!.left + holeRect!.width * 0.45);
+        const rightGroup = buttons.filter(
+          (b) => b.getBoundingClientRect().left > holeRect!.left + holeRect!.width * 0.45,
+        );
         const anchor = rightGroup[0] || buttons[buttons.length - 1];
         if (anchor && anchor.parentElement) {
           return { pane, host: anchor.parentElement, beforeNode: anchor, capSlot: false };
@@ -2034,7 +2144,8 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   function injectMissingCustomModels(parsed: Record<string, unknown>, customModels: HermesModelSummary[]): boolean {
-    const key = ['models', 'availableModels', 'available_models'].find((name) => parsed[name] !== undefined) || 'models';
+    const key =
+      ['models', 'availableModels', 'available_models'].find((name) => parsed[name] !== undefined) || 'models';
     const collection = parsed[key];
     if (collection !== undefined && (!collection || typeof collection !== 'object' || Array.isArray(collection)))
       return false;
@@ -2065,7 +2176,8 @@ window.addEventListener('DOMContentLoaded', () => {
       const baseLabel = model.displayName || model.name;
       const existingAliasEntry = !Object.prototype.hasOwnProperty.call(modelsObj, slug)
         ? Object.entries(modelsObj).find(
-            ([id, entry]) => id.startsWith('custom-') && entry?.model === placeholder && entry.displayName === baseLabel,
+            ([id, entry]) =>
+              id.startsWith('custom-') && entry?.model === placeholder && entry.displayName === baseLabel,
           )
         : undefined;
       if (Object.prototype.hasOwnProperty.call(modelsObj, slug) || existingAliasEntry) {
@@ -2119,8 +2231,9 @@ window.addEventListener('DOMContentLoaded', () => {
       const groupKey = item.slug.slice(0, -suffix.length);
       if (!groupKey) continue;
       const cleanName =
-        item.displayName.replace(/\s*\((?:low|medium|high|xhigh|extra(?:\s+high)?|max)(?:\s+thinking)?\)\s*$/i, '').trim() ||
-        item.displayName;
+        item.displayName
+          .replace(/\s*\((?:low|medium|high|xhigh|extra(?:\s+high)?|max)(?:\s+thinking)?\)\s*$/i, '')
+          .trim() || item.displayName;
       let grp = groups.get(groupKey);
       if (!grp) {
         grp = { displayName: cleanName, levels: new Set<string>() };

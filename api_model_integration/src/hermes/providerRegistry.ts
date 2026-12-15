@@ -517,7 +517,7 @@ export const SHORT_PROVIDER_TAGS: Record<string, string> = {
 function isLoopbackEndpoint(apiUrl: string): boolean {
   try {
     const host = new URL((apiUrl || '').trim()).hostname.toLowerCase();
-    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0';
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host === '0.0.0.0';
   } catch {
     return false;
   }
@@ -547,13 +547,16 @@ export function resolveShortProviderTag(opts: {
   if (isVertexExpressUrl(apiUrl) || /vertex/i.test(scope) || /vertex/i.test(providerName)) {
     return 'Vertex';
   }
-  if (providerName.includes('本地')) {
-    return '本地';
+  if (normId === 'ollama' || normId === 'lmstudio') {
+    return SHORT_PROVIDER_TAGS[normId];
   }
-  if (isLoopbackEndpoint(apiUrl) && (normId === 'openai-api' || normId === 'custom')) {
-    if (!providerName || /^(?:local|openai)$/i.test(providerName)) {
-      return '本地';
-    }
+  if (
+    isLoopbackEndpoint(apiUrl) ||
+    providerName.includes('本地') ||
+    /\blocal\b/i.test(providerName) ||
+    /^local$/i.test(scope)
+  ) {
+    return 'local';
   }
   if (normId && SHORT_PROVIDER_TAGS[normId]) {
     return SHORT_PROVIDER_TAGS[normId];

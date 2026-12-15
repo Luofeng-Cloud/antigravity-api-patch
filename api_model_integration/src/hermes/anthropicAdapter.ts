@@ -71,6 +71,10 @@ export function isClaudeModel(model: string): boolean {
   return (model || '').toLowerCase().includes('claude');
 }
 
+export function isMiniMaxAdaptiveModel(model: string): boolean {
+  return /minimax[-_.]?m[34]/i.test((model || '').toLowerCase());
+}
+
 export function getAnthropicMaxOutput(model: string): number {
   const normalized = (model || '').toLowerCase().replace(/\./g, '-');
   let bestKey: string | undefined;
@@ -97,16 +101,37 @@ export function applyAnthropicThinkingPolicy(
   thinkingBudget?: number,
 ): void {
   const lower = (modelName || '').toLowerCase();
-  if (thinkingBudget === 0 || reasoningEffort === 'none') {
-    payload.thinking = { type: 'disabled' };
-    return;
+  if (isMiniMaxAdaptiveModel(lower)) {
+    if (thinkingBudget === 0 || reasoningEffort === 'none') {
+      payload.thinking = { type: 'adaptive' };
+      payload.output_config = {
+        ...((payload.output_config as Record<string, unknown>) || {}),
+        effort: 'low',
+      };
+      delete payload.temperature;
+      delete payload.top_p;
+      delete payload.top_k;
+      return;
+    }
+
+    if (thinkingBudget === undefined && reasoningEffort) {
+      const mapped = ADAPTIVE_EFFORT_MAP[reasoningEffort.toLowerCase()];
+      payload.thinking = { type: 'adaptive' };
+      if (mapped) {
+        payload.output_config = {
+          ...((payload.output_config as Record<string, unknown>) || {}),
+          effort: mapped,
+        };
+      }
+      delete payload.temperature;
+      delete payload.top_p;
+      delete payload.top_k;
+      return;
+    }
   }
 
-  if (thinkingBudget === undefined && reasoningEffort && /minimax[-_.]?m3/i.test(lower)) {
-    payload.thinking = { type: 'adaptive' };
-    delete payload.temperature;
-    delete payload.top_p;
-    delete payload.top_k;
+  if (thinkingBudget === 0 || reasoningEffort === 'none') {
+    payload.thinking = { type: 'disabled' };
     return;
   }
 

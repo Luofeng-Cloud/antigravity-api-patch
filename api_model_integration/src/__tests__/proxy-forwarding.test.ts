@@ -57,7 +57,8 @@ async function fixture(
   directories.push(directory);
   fs.writeFileSync(path.join(directory, 'custom_models.json'), '{"models":[]}');
   // Only the transport destination changes: both sides use real HTTP parsers and sockets.
-  const forwarded: { target: string; headers: http.OutgoingHttpHeaders }[] = [];
+  const forwarded: { target: string; headers: http.OutgoingHttpHeaders; agent?: http.RequestOptions['agent'] }[] = [];
+  const keepAliveCalls: [boolean, number | undefined][] = [];
   const log = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
   const dependencies: Record<string, unknown> = {
     http: {
@@ -70,8 +71,16 @@ async function fixture(
     },
     https: {
       request: (target: URL, options: http.RequestOptions, callback: (response: http.IncomingMessage) => void) => {
-        forwarded.push({ target: target.href, headers: { ...options.headers } });
-        return http.request(new URL(target.pathname + target.search, upstream), options, callback);
+        forwarded.push({ target: target.href, headers: { ...options.headers }, agent: options.agent });
+        const req = http.request(new URL(target.pathname + target.search, upstream), options, callback);
+        req.once('socket', (socket) => {
+          const orig = socket.setKeepAlive.bind(socket);
+          socket.setKeepAlive = ((enable?: boolean, initialDelay?: number) => {
+            keepAliveCalls.push([Boolean(enable), initialDelay]);
+            return orig(enable, initialDelay);
+          }) as typeof socket.setKeepAlive;
+        });
+        return req;
       },
     },
     fs,
@@ -85,7 +94,16 @@ async function fixture(
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,
     './hermes/configLoader': {
-      loadHermesModels: () => ({ models, redactedModels: [], warnings: [], dataDirectory: directory, yamlPath: '', envPath: '', yamlExists: true, envExists: false }),
+      loadHermesModels: () => ({
+        models,
+        redactedModels: [],
+        warnings: [],
+        dataDirectory: directory,
+        yamlPath: '',
+        envPath: '',
+        yamlExists: true,
+        envExists: false,
+      }),
     },
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
@@ -125,6 +143,7 @@ async function fixture(
   return {
     url: `http://127.0.0.1:${await module.exports.startProxy({ dataDirectory: directory, ideCloudCodeRouting, shutdownGraceMs })}`,
     forwarded,
+    keepAliveCalls,
     log,
     stop: module.exports.stopProxy,
   };
@@ -653,7 +672,11 @@ describe('buffered Google metadata forwarding', () => {
         bodies.push(JSON.parse(body));
         if (bodies.length === 1) {
           response.writeHead(400, { 'content-type': 'application/json' });
-          response.end(JSON.stringify({ error: { code: 400, message: 'Corrupted thought signature.', status: 'INVALID_ARGUMENT' } }));
+          response.end(
+            JSON.stringify({
+              error: { code: 400, message: 'Corrupted thought signature.', status: 'INVALID_ARGUMENT' },
+            }),
+          );
           return;
         }
         response.writeHead(200, { 'content-type': 'application/json' });
@@ -980,7 +1003,12 @@ describe('buffered Google metadata forwarding', () => {
         contents: [
           {
             role: 'model',
-            parts: [{ functionCall: { name: 'read_file', args: { Path: 'b' } }, thoughtSignature: 'skip_thought_signature_validator' }],
+            parts: [
+              {
+                functionCall: { name: 'read_file', args: { Path: 'b' } },
+                thoughtSignature: 'skip_thought_signature_validator',
+              },
+            ],
           },
         ],
       },
@@ -1053,5 +1081,35 @@ describe('buffered Google metadata forwarding', () => {
     );
     expect(result.status).toBe(200);
     expect(receivedText).toContain('local attachment body');
+  });
+
+  it('uses a fresh unpooled socket with 15s TCP keep-alive for native generation while leaving metadata pooled', async () => {
+    const upstream = await serve((request, response) => {
+      request.resume();
+      request.on('end', () => {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end('{"candidates":[{"content":{"role":"model","parts":[{"text":"fresh-ok"}]}}]}');
+      });
+    });
+    const proxy = await fixture(upstream);
+
+    const metaRes = await post(`${proxy.url}/v1internal:loadCodeAssist`, '{}', false);
+    expect(metaRes.status).toBe(200);
+
+    const genRes = await post(
+      `${proxy.url}/v1internal:streamGenerateContent?alt=sse`,
+      '{"model":"gemini-4-neon-high","request":{"contents":[]}}',
+      false,
+    );
+    expect(genRes.status).toBe(200);
+    expect(genRes.body.toString('utf8')).toContain('fresh-ok');
+
+    expect(proxy.forwarded).toHaveLength(2);
+    expect(proxy.forwarded[0].agent).toBeUndefined();
+    expect(proxy.forwarded[1].agent).toBe(false);
+    expect(proxy.keepAliveCalls.filter(([enable, delay]) => enable && delay === 15_000)).toEqual([
+      [true, 15_000],
+      [true, 15_000],
+    ]);
   });
 });

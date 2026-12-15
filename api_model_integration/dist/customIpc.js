@@ -33,9 +33,12 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.RENDERER_MODEL_REFRESH_SCRIPT = void 0;
+exports.MENDEL_POLLER_CLEANUP_SCRIPT = exports.MENDEL_POLLER_TRIGGER_SCRIPT = exports.ORCHESTRATOR_ROLE_PROBE_SCRIPT = exports.RENDERER_MODEL_REFRESH_SCRIPT = void 0;
 exports.configureLiveModelRefresh = configureLiveModelRefresh;
 exports.buildRendererRefreshScript = buildRendererRefreshScript;
+exports.buildOrchestratorRoleProbeScript = buildOrchestratorRoleProbeScript;
+exports.buildMendelPollerTriggerScript = buildMendelPollerTriggerScript;
+exports.buildMendelPollerCleanupScript = buildMendelPollerCleanupScript;
 exports.scheduleStartupOrchestratorRoleSync = scheduleStartupOrchestratorRoleSync;
 exports.refreshLiveAntigravityModels = refreshLiveAntigravityModels;
 exports.registerCustomModelHandlers = registerCustomModelHandlers;
@@ -50,6 +53,19 @@ const configWriter_1 = require("./hermes/configWriter");
 const modelDiscovery_1 = require("./hermes/modelDiscovery");
 const providerRegistry_1 = require("./hermes/providerRegistry");
 const modelUtils_1 = require("./proxy/modelUtils");
+/**
+ * Bounded retry schedule for the cold-start Orchestrator/Executor role sync.
+ *
+ * `MendelExperimentProvider` only fetches `GetMendelFlags` at boot (while the
+ * language server may still be inside its 10 s `State refresh` window) and then
+ * re-polls on a 300,000 ms (5 minute) `setInterval`. Until `enable-orchestrator-model-selection`
+ * lands in the renderer's `stateProvider`, the model menu renders the raw, un-collapsed
+ * `Orchestrator (Neon) / (Carbon) / (Argon)` rows and the native role pickers stay
+ * empty. Whenever `probeOrchestratorRoleState` sees `gateOpen === false`, this ladder
+ * invokes the captured 300,000 ms Mendel poller callback so the renderer re-fetches
+ * `GetMendelFlags` over its native WebSocket as soon as `/v1internal:listExperiments` completes.
+ */
+const STARTUP_ROLE_SYNC_DELAYS_MS = [2000, 6000, 12000, 20000, 30000, 60000, 120000];
 const LS_REFRESH_TIMEOUT_MS = 8000;
 const UI_REFRESH_TIMEOUT_MS = 5000;
 let liveRefreshRuntime = {};
@@ -441,7 +457,123 @@ function buildRendererRefreshScript(roleIds) {
   }
 })()`;
 }
+/**
+ * Renderer-side probe that reports whether the native Orchestrator/Executor role
+ * pickers are actually usable, plus whether the `enable-orchestrator-model-selection`
+ * experiment gate is open in the live feature manager.
+ *
+ * `isVisible('orchestratorModel')` is the exact gate Antigravity uses to decide
+ * whether to collapse the role pickers; when it is false the model menu falls back
+ * to the raw, un-collapsed `Orchestrator (Neon) / (Carbon) / (Argon)` rows.
+ */
+function buildOrchestratorRoleProbeScript() {
+    return `(async function () {
+  try {
+    var rootEl = document.getElementById('root') || (document.body && document.body.firstElementChild) || document.body;
+    if (!rootEl) return { ok: false, reason: 'no-root' };
+
+    var fiberKey = null;
+    for (var k in rootEl) {
+      if (k.indexOf('__reactContainer$') === 0 || k.indexOf('__reactFiber$') === 0) {
+        fiberKey = k;
+        break;
+      }
+    }
+    if (!fiberKey) return { ok: false, reason: 'no-react-fiber' };
+
+    var seen = new Set();
+    var stack = [rootEl[fiberKey]];
+    var featureManager = null;
+    var modelSelector = null;
+    var visited = 0;
+    while (stack.length > 0 && visited < 30000) {
+      var fiber = stack.pop();
+      if (!fiber || seen.has(fiber)) continue;
+      visited++;
+      var props = fiber.memoizedProps;
+      var val = props && props.value;
+      if (val && typeof val === 'object') {
+        if (!featureManager && typeof val.getGatingCustomFlags === 'function' && val.settings && typeof val.settings.isVisible === 'function') {
+          featureManager = val;
+        }
+        if (!modelSelector && val.orchestratorPlanners && Array.isArray(val.orchestratorPlanners)) {
+          modelSelector = val;
+        }
+      }
+      if (fiber.sibling) stack.push(fiber.sibling);
+      if (fiber.child) stack.push(fiber.child);
+    }
+
+    var gateOpen = false;
+    var gatingFlags = [];
+    if (featureManager) {
+      try {
+        gateOpen = featureManager.settings.isVisible('orchestratorModel') === true;
+        gatingFlags = featureManager.getGatingCustomFlags('orchestratorModel') || [];
+      } catch (_e) {}
+    }
+    return {
+      ok: true,
+      gateOpen: gateOpen,
+      gatingFlags: gatingFlags,
+      plannerCount: modelSelector ? modelSelector.orchestratorPlanners.length : 0,
+      executorCount: modelSelector ? modelSelector.orchestratorExecutors.length : 0,
+      hasOrchestratorPick: modelSelector ? modelSelector.orchestratorPick !== undefined : false,
+    };
+  } catch (err) {
+    return { ok: false, reason: err && err.message ? String(err.message) : String(err) };
+  }
+})()`;
+}
 exports.RENDERER_MODEL_REFRESH_SCRIPT = buildRendererRefreshScript();
+exports.ORCHESTRATOR_ROLE_PROBE_SCRIPT = buildOrchestratorRoleProbeScript();
+/**
+ * Invoke any captured 300,000 ms Mendel poller callbacks in the Hub main world
+ * so `MendelExperimentProvider` immediately re-fetches `GetMendelFlags`.
+ */
+function buildMendelPollerTriggerScript() {
+    return `(async function () {
+  try {
+    var pollers = window.__agMendelPollers;
+    if (!Array.isArray(pollers) || pollers.length === 0) {
+      return { ok: true, triggered: 0 };
+    }
+    var snapshot = pollers.slice();
+    var triggered = 0;
+    for (var i = 0; i < snapshot.length; i++) {
+      var entry = snapshot[i];
+      if (entry && typeof entry.fn === 'function') {
+        try {
+          entry.fn();
+          triggered++;
+        } catch (_e) {}
+      }
+    }
+    return { ok: true, triggered: triggered };
+  } catch (err) {
+    return { ok: false, reason: err && err.message ? String(err.message) : String(err) };
+  }
+})()`;
+}
+/**
+ * Clean up the preload Mendel poller capture hooks and release captured references.
+ */
+function buildMendelPollerCleanupScript() {
+    return `(async function () {
+  try {
+    if (typeof window.__agMendelPollerCleanup === 'function') {
+      window.__agMendelPollerCleanup();
+    } else if (Array.isArray(window.__agMendelPollers)) {
+      window.__agMendelPollers.length = 0;
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: err && err.message ? String(err.message) : String(err) };
+  }
+})()`;
+}
+exports.MENDEL_POLLER_TRIGGER_SCRIPT = buildMendelPollerTriggerScript();
+exports.MENDEL_POLLER_CLEANUP_SCRIPT = buildMendelPollerCleanupScript();
 function isSameOriginHubWebContents(wc, lsPort) {
     try {
         if (!wc || (typeof wc.isDestroyed === 'function' && wc.isDestroyed()))
@@ -502,13 +634,16 @@ function resolveCurrentOrchestratorRoleIds() {
         const catalogMod = require('./proxy/modelCatalog');
         if (typeof catalogMod.collectOptedInOrchestratorRoleIds !== 'function')
             return undefined;
+        const withBuiltIns = typeof catalogMod.withBuiltInOrchestratorRoles === 'function'
+            ? catalogMod.withBuiltInOrchestratorRoles
+            : (roles) => roles;
         const dataDirectory = getDataDirectory();
         const snapshot = (0, configLoader_1.loadHermesModels)(dataDirectory);
         const hasOptIn = snapshot.models.some((model) => model.enabled !== false && Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0);
         if (!hasOptIn)
-            return { orchestrators: [], executors: [] };
+            return withBuiltIns({ orchestrators: [], executors: [] });
         const identities = new Map((0, modelIdentity_1.allocateModelIdentities)(dataDirectory, snapshot.models).map((id) => [id.name, id]));
-        return catalogMod.collectOptedInOrchestratorRoleIds(snapshot.models, identities);
+        return withBuiltIns(catalogMod.collectOptedInOrchestratorRoleIds(snapshot.models, identities));
     }
     catch {
         return undefined;
@@ -539,6 +674,66 @@ async function runRendererRefreshOnTarget(wc, roleIds) {
             clearTimeout(timer);
     }
 }
+/** Read the live renderer state of the native Orchestrator/Executor role pickers. */
+async function probeOrchestratorRoleState(wc) {
+    let timer;
+    try {
+        const res = await Promise.race([
+            wc.executeJavaScript(exports.ORCHESTRATOR_ROLE_PROBE_SCRIPT, false),
+            new Promise((resolve) => {
+                timer = setTimeout(() => resolve({ ok: false, reason: 'probe-timeout' }), UI_REFRESH_TIMEOUT_MS);
+                timer.unref?.();
+            }),
+        ]);
+        return res && typeof res === 'object' ? res : { ok: false, reason: 'probe-invalid' };
+    }
+    catch (err) {
+        return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    }
+    finally {
+        if (timer)
+            clearTimeout(timer);
+    }
+}
+async function triggerMendelPollers(wc) {
+    let timer;
+    try {
+        const res = await Promise.race([
+            wc.executeJavaScript(exports.MENDEL_POLLER_TRIGGER_SCRIPT, false),
+            new Promise((resolve) => {
+                timer = setTimeout(() => resolve({ ok: false, reason: 'mendel-trigger-timeout' }), UI_REFRESH_TIMEOUT_MS);
+                timer.unref?.();
+            }),
+        ]);
+        return res && typeof res === 'object' ? res : { ok: false, reason: 'mendel-trigger-invalid' };
+    }
+    catch (err) {
+        return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    }
+    finally {
+        if (timer)
+            clearTimeout(timer);
+    }
+}
+async function cleanupMendelPollers(wc) {
+    let timer;
+    try {
+        await Promise.race([
+            wc.executeJavaScript(exports.MENDEL_POLLER_CLEANUP_SCRIPT, false),
+            new Promise((resolve) => {
+                timer = setTimeout(() => resolve(), UI_REFRESH_TIMEOUT_MS);
+                timer.unref?.();
+            }),
+        ]);
+    }
+    catch {
+        /* ignore */
+    }
+    finally {
+        if (timer)
+            clearTimeout(timer);
+    }
+}
 /**
  * On cold startup / window reload, proactively sync opted-in Orchestrator/Executor
  * custom role IDs into the Hub renderer once React mounts, so Settings and the model
@@ -552,17 +747,63 @@ function scheduleStartupOrchestratorRoleSync(wc) {
     const roleIds = resolveCurrentOrchestratorRoleIds();
     if (!roleIds || (!roleIds.orchestrators.length && !roleIds.executors.length))
         return;
-    for (const delayMs of [1500, 5000]) {
+    let stopped = false;
+    // Tracks how far the ladder has progressed, so each attempt lands on its
+    // intended absolute offset even when a previous attempt took a while.
+    let elapsedMs = 0;
+    const runAttempt = async () => {
+        if (stopped)
+            return true;
+        if (!isSameOriginHubWebContents(wc, getRuntimeLsPort())) {
+            stopped = true;
+            return true;
+        }
+        const latestRoles = resolveCurrentOrchestratorRoleIds();
+        if (!latestRoles || (!latestRoles.orchestrators.length && !latestRoles.executors.length))
+            return false;
+        // Re-patch the role provider first so opted-in custom roles are present even
+        // when the native gate is still closed.
+        await runRendererRefreshOnTarget(wc, latestRoles);
+        // Then report whether the native experiment gate has opened and the native
+        // role pickers are populated. Only a fully green probe stops the ladder.
+        const probe = await probeOrchestratorRoleState(wc);
+        if (!probe.ok)
+            return false;
+        if (probe.gateOpen && (probe.plannerCount ?? 0) > 0) {
+            stopped = true;
+            await cleanupMendelPollers(wc);
+            return true;
+        }
+        if (!probe.gateOpen) {
+            await triggerMendelPollers(wc);
+        }
+        return false;
+    };
+    // The ladder uses absolute offsets from the moment the Hub finished loading, so a
+    // slow attempt can never push the whole schedule past the language server's
+    // 60 s `listExperiments` repoll.
+    const schedule = (index) => {
+        if (index >= STARTUP_ROLE_SYNC_DELAYS_MS.length) {
+            if (isSameOriginHubWebContents(wc, getRuntimeLsPort())) {
+                void cleanupMendelPollers(wc);
+            }
+            return;
+        }
+        const targetMs = STARTUP_ROLE_SYNC_DELAYS_MS[index];
+        const waitMs = Math.max(0, targetMs - elapsedMs);
         const timer = setTimeout(() => {
-            if (!isSameOriginHubWebContents(wc, getRuntimeLsPort()))
-                return;
-            const latestRoles = resolveCurrentOrchestratorRoleIds();
-            if (!latestRoles || (!latestRoles.orchestrators.length && !latestRoles.executors.length))
-                return;
-            void runRendererRefreshOnTarget(wc, latestRoles);
-        }, delayMs);
+            elapsedMs = targetMs;
+            void runAttempt().then((done) => {
+                if (done)
+                    return;
+                schedule(index + 1);
+            });
+        }, waitMs);
         timer.unref?.();
-    }
+    };
+    // First attempt runs as soon as the Hub finishes loading, then the bounded
+    // ladder keeps retrying until the experiment gate opens.
+    schedule(0);
 }
 async function performLiveModelRefresh(senders) {
     const lsPort = getRuntimeLsPort();

@@ -81,6 +81,7 @@ const upstreamRequests = new Set();
 function markLocalCatalogFastRefresh(ttlMs = 10000) {
     const bounded = Number.isFinite(ttlMs) ? Math.max(0, Math.min(30000, Math.floor(ttlMs))) : 10000;
     localCatalogFastRefreshUntil = bounded > 0 ? Date.now() + bounded : 0;
+    (0, configLoader_1.invalidateHermesModelsCache)?.();
 }
 function trackUpstream(request) {
     upstreamRequests.add(request);
@@ -206,7 +207,9 @@ function extractUpstream512kCheckpointer(upstream) {
     return undefined;
 }
 function resolveNativeThinkingLevel(model) {
-    if (typeof model.nativeThinkingLevel === 'number' && Number.isInteger(model.nativeThinkingLevel) && model.nativeThinkingLevel > 0) {
+    if (typeof model.nativeThinkingLevel === 'number' &&
+        Number.isInteger(model.nativeThinkingLevel) &&
+        model.nativeThinkingLevel > 0) {
         return model.nativeThinkingLevel;
     }
     switch (model.reasoningEffort) {
@@ -512,16 +515,18 @@ function forwardCloudCodeCatalog(req, res, body, targetUrl, retriedTransport = f
     googleReq.end();
 }
 /**
- * Catalog IDs of enabled models that opted into the native Orchestrator/Executor
- * role pickers. Allocation is skipped entirely while no enabled model opts in,
- * because the language server polls `/v1internal:listExperiments` continuously.
+ * Catalog IDs to expose in the native Orchestrator/Executor role pickers:
+ * always includes extra built-in Antigravity models, plus any enabled custom
+ * models that opted in. Identity allocation is still skipped while no enabled
+ * custom model opts in, because the language server polls `/v1internal:listExperiments`
+ * continuously.
  */
 function optedInOrchestratorRoleIds() {
     const models = loadCustomModels();
     if (!models.some((model) => model.enabled !== false && Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0)) {
-        return { orchestrators: [], executors: [] };
+        return (0, modelCatalog_1.withBuiltInOrchestratorRoles)({ orchestrators: [], executors: [] });
     }
-    return (0, modelCatalog_1.collectOptedInOrchestratorRoleIds)(models, modelIdentities(models));
+    return (0, modelCatalog_1.withBuiltInOrchestratorRoles)((0, modelCatalog_1.collectOptedInOrchestratorRoleIds)(models, modelIdentities(models)));
 }
 function decodeExperimentsBody(rawBody, encodingHeader) {
     const encoding = Array.isArray(encodingHeader) ? encodingHeader.join(',') : String(encodingHeader || '');
@@ -874,11 +879,7 @@ function rewriteAnthropicThinkingSignatures(payload, options = {}) {
         }
     }
     // 2. Native Anthropic Messages format (`messages[].content[]` or `request.messages[].content[]`)
-    const msgContainer = Array.isArray(reqNode.messages)
-        ? reqNode
-        : Array.isArray(cloned.messages)
-            ? cloned
-            : undefined;
+    const msgContainer = Array.isArray(reqNode.messages) ? reqNode : Array.isArray(cloned.messages) ? cloned : undefined;
     if (msgContainer && Array.isArray(msgContainer.messages)) {
         const messages = msgContainer.messages;
         let lastRealUserIdx = -1;
@@ -945,8 +946,7 @@ function rewriteAnthropicThinkingSignatures(payload, options = {}) {
             }
         }
     }
-    if ((scope === 'all' && strippedInActiveToolChain) ||
-        (disableThinkingIfTailMissing && tailToolTurnMissingThinking)) {
+    if ((scope === 'all' && strippedInActiveToolChain) || (disableThinkingIfTailMissing && tailToolTurnMissingThinking)) {
         if (disableThinkingConfigOnPayload(cloned)) {
             disabledThinking = true;
             changed = true;
@@ -1033,7 +1033,7 @@ function ensureCloudCodeFunctionCallSignatures(reqBody) {
 function rewriteCloudCodeThoughtSignatures(reqBody) {
     try {
         const parsed = JSON.parse(reqBody.toString('utf8'));
-        const reqObj = (parsed && typeof parsed === 'object' ? (parsed.request || parsed) : null);
+        const reqObj = (parsed && typeof parsed === 'object' ? parsed.request || parsed : null);
         if (!reqObj || !Array.isArray(reqObj.contents))
             return undefined;
         let changed = false;
@@ -1085,7 +1085,7 @@ function rewriteCloudCodeThoughtSignatures(reqBody) {
                 const partChanged = hadThought ||
                     'thought_signature' in source ||
                     source.thoughtSignature !== copy.thoughtSignature ||
-                    ('thoughtSignature' in source) !== ('thoughtSignature' in copy);
+                    'thoughtSignature' in source !== 'thoughtSignature' in copy;
                 if (partChanged) {
                     entryChanged = true;
                     newParts.push(copy);
@@ -1169,7 +1169,9 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin, ret
     const options = {
         method: req.method,
         headers: headers,
-        ...(retriedTransport ? { agent: false } : {}),
+        // Generation streams often wait tens of seconds during thinking; use a fresh
+        // socket so pooled idle connections dropped by TUN/NAT nodes never stall turns.
+        ...(isGeneration || retriedTransport ? { agent: false } : {}),
     };
     let nativeResponse;
     let responseReceived = false;
@@ -1341,6 +1343,9 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin, ret
             res.writeHead(proxyRes.statusCode || 200, forwardingHeaders(proxyRes.headers));
             proxyRes.pipe(res);
         }
+    });
+    proxyReq.on?.('socket', (socket) => {
+        socket?.setKeepAlive?.(true, 15000);
     });
     proxyReq.on('error', (err) => {
         if (!retriedTransport &&
@@ -2172,6 +2177,7 @@ function stopProxy() {
         (0, customRequest_1.stopCustomRequests)();
         cloudCodeRouting?.clear();
         anthropicStripThinkingSessions.clear();
+        (0, configLoader_1.invalidateHermesModelsCache)?.();
         lastNativeCloudCodeCatalog = undefined;
         localCatalogFastRefreshUntil = 0;
         if (server) {

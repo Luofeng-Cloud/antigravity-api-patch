@@ -26,7 +26,7 @@ import {
   splitStreamContinuation,
 } from '../hermes/geminiNativeAdapter';
 import { applyAnthropicThinkingPolicy, getAnthropicMaxOutput } from '../hermes/anthropicAdapter';
-import { loadHermesModels } from '../hermes/configLoader';
+import { getHermesConfigCacheStats, invalidateHermesModelsCache, loadHermesModels } from '../hermes/configLoader';
 import {
   deleteCustomProvider,
   listProviderStates,
@@ -143,7 +143,9 @@ custom_providers:
     const providers = parsed.providers as Record<string, Record<string, unknown>>;
     expect(providers.sensenova.name).toBe('商汤');
     expect((providers.sensenova.models as Record<string, unknown>)['deepseek-v4-pro']).toEqual({});
-    expect(((providers.sensenova.models as Record<string, unknown>)['kimi-k3'] as Record<string, unknown>).context_length).toBe(262144);
+    expect(
+      ((providers.sensenova.models as Record<string, unknown>)['kimi-k3'] as Record<string, unknown>).context_length,
+    ).toBe(262144);
     expect(providers.empty_section).toEqual({});
     expect(Array.isArray(parsed.custom_providers)).toBe(true);
     expect((parsed.custom_providers as Record<string, unknown>[])[0].base_url).toBe('http://127.0.0.1:3000/v1');
@@ -156,9 +158,7 @@ describe('Hermes provider registry & adapters', () => {
     expect(normalizeProviderId('google')).toBe('gemini');
     expect(normalizeProviderId('glm')).toBe('zai');
     expect(
-      detectApiModeForUrl(
-        'https://aiplatform.googleapis.com/v1/projects/p1/locations/global/publishers/google',
-      ),
+      detectApiModeForUrl('https://aiplatform.googleapis.com/v1/projects/p1/locations/global/publishers/google'),
     ).toBe('gemini_native');
     expect(detectApiModeForUrl('https://generativelanguage.googleapis.com/v1beta')).toBe('gemini_native');
     expect(detectApiModeForUrl('https://api.minimax.io/anthropic')).toBe('anthropic_messages');
@@ -168,9 +168,7 @@ describe('Hermes provider registry & adapters', () => {
 
   it('handles Vertex Express vs AI Studio normalization, sampling deprecation, and Long Decode', () => {
     expect(
-      normalizeGeminiBaseUrl(
-        'https://aiplatform.googleapis.com/v1/projects/proj-1/locations/global/publishers/google',
-      ),
+      normalizeGeminiBaseUrl('https://aiplatform.googleapis.com/v1/projects/proj-1/locations/global/publishers/google'),
     ).toBe('https://aiplatform.googleapis.com/v1/projects/proj-1/locations/global/publishers/google');
     expect(normalizeGeminiBaseUrl('https://aiplatform.googleapis.com')).toBe(
       'https://aiplatform.googleapis.com/v1beta1/publishers/google',
@@ -193,14 +191,25 @@ describe('Hermes provider registry & adapters', () => {
     expect(translated.generationConfig?.topP).toBeUndefined();
 
     expect(
-      describeGeminiSurfaceError(403, '{"error":{"status":"PERMISSION_DENIED"}}', 'https://generativelanguage.googleapis.com/v1beta', 'AQ.testkey'),
+      describeGeminiSurfaceError(
+        403,
+        '{"error":{"status":"PERMISSION_DENIED"}}',
+        'https://generativelanguage.googleapis.com/v1beta',
+        'AQ.testkey',
+      ),
     ).toContain('Vertex AI Express');
 
     expect(longDecodeMaxOutputTokens('gemini-4-argon', 'xhigh')).toBe(262_144);
     const hopUsage: Record<string, unknown>[] = [];
     const firstHop = splitStreamContinuation(
       {
-        candidates: [{ content: { parts: [{ text: 'part1' }], role: 'model' }, finishReason: 'CONTINUATION', continuationToken: 'tok-1' }],
+        candidates: [
+          {
+            content: { parts: [{ text: 'part1' }], role: 'model' },
+            finishReason: 'CONTINUATION',
+            continuationToken: 'tok-1',
+          },
+        ],
         usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 30000, totalTokenCount: 30100 },
       },
       hopUsage,
@@ -248,11 +257,7 @@ describe('Hermes standalone configLoader', () => {
 
   it('expands providers, custom_providers, and .env credentials with zero external dependency', () => {
     const dir = makeTempDir();
-    fs.writeFileSync(
-      path.join(dir, '.env'),
-      'VERTEX_AQ_KEY=AQ.testvertexkey99\nXIAOMI_API_KEY=sk-xiaomi-99\n',
-      'utf8',
-    );
+    fs.writeFileSync(path.join(dir, '.env'), 'VERTEX_AQ_KEY=AQ.testvertexkey99\nXIAOMI_API_KEY=sk-xiaomi-99\n', 'utf8');
     fs.writeFileSync(
       path.join(dir, 'hermes_models.yaml'),
       `
@@ -305,7 +310,11 @@ custom_providers:
 
   it('expands multi-level thinking_levels into Antigravity native submenu variants', () => {
     const dir = makeTempDir();
-    fs.writeFileSync(path.join(dir, '.env'), 'XIAOMI_API_KEY=sk-xiaomi-levels\nOPENAI_API_KEY=sk-openai-levels\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, '.env'),
+      'XIAOMI_API_KEY=sk-xiaomi-levels\nOPENAI_API_KEY=sk-openai-levels\n',
+      'utf8',
+    );
     fs.writeFileSync(
       path.join(dir, 'hermes_models.yaml'),
       `
@@ -385,7 +394,11 @@ describe('Hermes YAML serializer, .env upserter, and model discovery', () => {
 
   it('updates and deletes .env keys cleanly while preserving comments and formatting secrets with maskSecret', () => {
     const dir = makeTempDir();
-    fs.writeFileSync(path.join(dir, '.env'), '# header comment\nKEEP_ME=unchanged\nUPDATE_ME=old\nREMOVE_ME=gone\n', 'utf8');
+    fs.writeFileSync(
+      path.join(dir, '.env'),
+      '# header comment\nKEEP_ME=unchanged\nUPDATE_ME=old\nREMOVE_ME=gone\n',
+      'utf8',
+    );
     upsertDotEnvVars(dir, {
       UPDATE_ME: 'new-value-1234',
       REMOVE_ME: null,
@@ -416,10 +429,7 @@ describe('Hermes YAML serializer, .env upserter, and model discovery', () => {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
-            data: [
-              { id: 'deepseek-r1', context_length: 131072 },
-              { id: 'text-embedding-3-large' },
-            ],
+            data: [{ id: 'deepseek-r1', context_length: 131072 }, { id: 'text-embedding-3-large' }],
           }),
         );
         return;
@@ -486,7 +496,12 @@ describe('Hermes YAML serializer, .env upserter, and model discovery', () => {
       res.end(
         JSON.stringify({
           models: [
-            { name: 'models/gemini-2.5-pro', inputTokenLimit: 1048576, outputTokenLimit: 65536, supportedGenerationMethods: ['generateContent'] },
+            {
+              name: 'models/gemini-2.5-pro',
+              inputTokenLimit: 1048576,
+              outputTokenLimit: 65536,
+              supportedGenerationMethods: ['generateContent'],
+            },
             { name: 'models/embedding-001', supportedGenerationMethods: ['embedContent'] },
           ],
         }),
@@ -580,11 +595,7 @@ describe('Hermes YAML serializer, .env upserter, and model discovery', () => {
 describe('Hermes 5-level reasoning policy, config defaults & runtime 400 downgrade', () => {
   it('preserves max as a distinct 5th level and infers safe maxOutputTokens for OpenAI thinking models', () => {
     const dir = makeTempDir();
-    fs.writeFileSync(
-      path.join(dir, '.env'),
-      'NVIDIA_API_KEY=nvapi-test-1234\nOLLAMA_API_KEY=oll-test-1234\n',
-      'utf8',
-    );
+    fs.writeFileSync(path.join(dir, '.env'), 'NVIDIA_API_KEY=nvapi-test-1234\nOLLAMA_API_KEY=oll-test-1234\n', 'utf8');
     fs.writeFileSync(
       path.join(dir, 'hermes_models.yaml'),
       `
@@ -644,42 +655,149 @@ providers:
       source: 'static',
     });
     expect(
-      applyRequestOptions({}, mk({ provider: 'xiaomi', apiUrl: 'https://api.xiaomimimo.com/v1', externalModelName: 'mimo-v2.6-pro', reasoningEffort: 'max' }), 'openai', false),
+      applyRequestOptions(
+        {},
+        mk({
+          provider: 'xiaomi',
+          apiUrl: 'https://api.xiaomimimo.com/v1',
+          externalModelName: 'mimo-v2.6-pro',
+          reasoningEffort: 'max',
+        }),
+        'openai',
+        false,
+      ),
     ).toMatchObject({ reasoning_effort: 'high' });
 
     // Ollama Cloud & GLM-5.3 clamp xhigh -> max, keep max -> max
-    expect(resolveEffectiveEffort('ollama-cloud', 'deepseek-v4', 'https://ollama.com/v1', 'xhigh').effective).toBe('max');
+    expect(resolveEffectiveEffort('ollama-cloud', 'deepseek-v4', 'https://ollama.com/v1', 'xhigh').effective).toBe(
+      'max',
+    );
     expect(resolveEffectiveEffort('zai', 'glm-5.3', 'https://api.z.ai/api/paas/v4', 'xhigh').effective).toBe('max');
     expect(resolveEffectiveEffort('zai', 'glm-5.2', 'https://api.z.ai/api/paas/v4', 'low').effective).toBe('high');
 
     // Kimi K3 clamps medium -> high and xhigh -> max
-    expect(resolveEffectiveEffort('kimi-coding', 'kimi-k3', 'https://api.kimi.com/v1', 'medium').effective).toBe('high');
+    expect(resolveEffectiveEffort('kimi-coding', 'kimi-k3', 'https://api.kimi.com/v1', 'medium').effective).toBe(
+      'high',
+    );
     expect(resolveEffectiveEffort('kimi-coding', 'kimi-k3', 'https://api.kimi.com/v1', 'xhigh').effective).toBe('max');
 
     // DeepSeek V4 sends thinking: { type: 'enabled' } alongside clamped effort
     expect(
-      applyRequestOptions({}, mk({ provider: 'deepseek', apiUrl: 'https://api.deepseek.com/v1', externalModelName: 'deepseek-v4', reasoningEffort: 'xhigh' }), 'openai', false),
+      applyRequestOptions(
+        {},
+        mk({
+          provider: 'deepseek',
+          apiUrl: 'https://api.deepseek.com/v1',
+          externalModelName: 'deepseek-v4',
+          reasoningEffort: 'xhigh',
+        }),
+        'openai',
+        false,
+      ),
     ).toMatchObject({ thinking: { type: 'enabled' }, reasoning_effort: 'max' });
 
     // OpenRouter wraps effort inside reasoning object
     expect(
-      applyRequestOptions({}, mk({ provider: 'openrouter', apiUrl: 'https://openrouter.ai/api/v1', externalModelName: 'openai/gpt-5', reasoningEffort: 'xhigh' }), 'openai', false),
+      applyRequestOptions(
+        {},
+        mk({
+          provider: 'openrouter',
+          apiUrl: 'https://openrouter.ai/api/v1',
+          externalModelName: 'openai/gpt-5',
+          reasoningEffort: 'xhigh',
+        }),
+        'openai',
+        false,
+      ),
     ).toEqual({ reasoning: { effort: 'xhigh', enabled: true }, stream: false });
 
-    // MiniMax M3 uses adaptive thinking + reasoning_split
+    // MiniMax M3 uses adaptive thinking + reasoning_split on OpenAI format
     expect(
-      applyRequestOptions({}, mk({ provider: 'minimax', apiUrl: 'https://api.minimax.io/v1', externalModelName: 'MiniMax-M3', reasoningEffort: 'high' }), 'openai', false),
+      applyRequestOptions(
+        {},
+        mk({
+          provider: 'minimax',
+          apiUrl: 'https://api.minimax.io/v1',
+          externalModelName: 'MiniMax-M3',
+          reasoningEffort: 'high',
+        }),
+        'openai',
+        false,
+      ),
     ).toEqual({ thinking: { type: 'adaptive' }, reasoning_split: true, stream: false });
-    expect(getProviderEffortRouteMap('minimax', 'MiniMax-M3', 'https://api.minimax.io/v1', 'openai').max.badgeText).toBe(
-      '→ 自适应',
-    );
+    expect(
+      getProviderEffortRouteMap('minimax', 'MiniMax-M3', 'https://api.minimax.io/v1', 'openai').max.badgeText,
+    ).toBe('→ 自适应');
+
+    // MiniMax M3.1-Flash / M3 on Anthropic format emits adaptive thinking + output_config.effort (and clamps none -> low)
+    for (const [reqEffort, expectedEffort] of [
+      ['low', 'low'],
+      ['xhigh', 'xhigh'],
+      ['max', 'max'],
+      ['none', 'low'],
+    ] as const) {
+      expect(
+        applyRequestOptions(
+          {},
+          mk({
+            provider: 'custom',
+            apiFormat: 'anthropic',
+            apiUrl: 'http://localhost:3000/anthropic',
+            externalModelName: 'MiniMax-M3.1-Flash',
+            reasoningEffort: reqEffort,
+          }),
+          'anthropic',
+          false,
+        ),
+      ).toMatchObject({ thinking: { type: 'adaptive' }, output_config: { effort: expectedEffort } });
+    }
+    expect(
+      applyRequestOptions(
+        {},
+        mk({
+          provider: 'minimax',
+          apiFormat: 'anthropic',
+          apiUrl: 'https://api.minimax.io/anthropic',
+          externalModelName: 'MiniMax-M3.1-Flash',
+          reasoningEffort: 'xhigh',
+        }),
+        'anthropic',
+        false,
+      ),
+    ).toMatchObject({ thinking: { type: 'adaptive' }, output_config: { effort: 'xhigh' } });
+    expect(
+      getProviderEffortRouteMap('custom', 'MiniMax-M3.1-Flash', 'http://localhost:3000/anthropic', 'anthropic').xhigh
+        .badgeText,
+    ).toBeUndefined();
 
     // Claude 4.6 clamps xhigh -> max, Claude 4.7 distinguishes xhigh & max
     expect(
-      applyRequestOptions({}, mk({ provider: 'anthropic', apiFormat: 'anthropic', apiUrl: 'https://api.anthropic.com', externalModelName: 'claude-opus-4-6', reasoningEffort: 'xhigh' }), 'anthropic', false),
+      applyRequestOptions(
+        {},
+        mk({
+          provider: 'anthropic',
+          apiFormat: 'anthropic',
+          apiUrl: 'https://api.anthropic.com',
+          externalModelName: 'claude-opus-4-6',
+          reasoningEffort: 'xhigh',
+        }),
+        'anthropic',
+        false,
+      ),
     ).toMatchObject({ thinking: { type: 'adaptive' }, output_config: { effort: 'max' } });
     expect(
-      applyRequestOptions({}, mk({ provider: 'anthropic', apiFormat: 'anthropic', apiUrl: 'https://api.anthropic.com', externalModelName: 'claude-opus-4-7', reasoningEffort: 'xhigh' }), 'anthropic', false),
+      applyRequestOptions(
+        {},
+        mk({
+          provider: 'anthropic',
+          apiFormat: 'anthropic',
+          apiUrl: 'https://api.anthropic.com',
+          externalModelName: 'claude-opus-4-7',
+          reasoningEffort: 'xhigh',
+        }),
+        'anthropic',
+        false,
+      ),
     ).toMatchObject({ thinking: { type: 'adaptive' }, output_config: { effort: 'xhigh' } });
 
     // Unknown relay / future model passes through verbatim
@@ -706,7 +824,9 @@ providers:
       learnedAllowed: ['none', 'low', 'medium', 'high'],
     });
     expect(isReasoningRejectionError(400, '{"error":{"message":"Invalid thought_signature on part"}}')).toBe(false);
-    expect(isReasoningRejectionError(400, '{"error":{"message":"Tool schema parameters invalid minLength"}}')).toBe(false);
+    expect(isReasoningRejectionError(400, '{"error":{"message":"Tool schema parameters invalid minLength"}}')).toBe(
+      false,
+    );
   });
 
   it('auto-downgrades HTTP 400 enum rejections on unknown endpoints, caches the learned cap, and prepends a thought-only route notice', async () => {
@@ -729,7 +849,9 @@ providers:
         return;
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.write(`data: ${JSON.stringify({ id: 'c1', choices: [{ delta: { content: 'Final answer.' }, index: 0 }] })}\n\n`);
+      res.write(
+        `data: ${JSON.stringify({ id: 'c1', choices: [{ delta: { content: 'Final answer.' }, index: 0 }] })}\n\n`,
+      );
       res.write(`data: ${JSON.stringify({ id: 'c1', choices: [{ delta: {}, finish_reason: 'stop', index: 0 }] })}\n\n`);
       res.write('data: [DONE]\n\n');
       res.end();
@@ -856,7 +978,57 @@ providers:
         providerName: '本地代理 (DeepSeek & MiMo)',
         apiUrl: 'http://localhost:3000/v1',
       }),
-    ).toBe('mimo-v2.6-pro (本地)');
+    ).toBe('mimo-v2.6-pro (local)');
+
+    expect(
+      formatCompactModelDisplayName({
+        modelKey: 'minimax-m3.1-flash',
+        scopeKey: 'openai',
+        providerId: 'openai-api',
+        providerName: 'local LMM',
+        apiUrl: 'http://localhost:3000/v1',
+      }),
+    ).toBe('minimax-m3.1-flash (local)');
+
+    expect(
+      formatCompactModelDisplayName({
+        modelKey: 'deepseek-r1',
+        scopeKey: 'openai',
+        providerId: 'openai-api',
+        providerName: 'OpenAI API',
+        apiUrl: 'http://127.0.0.1:8080/v1',
+      }),
+    ).toBe('deepseek-r1 (local)');
+
+    expect(
+      formatCompactModelDisplayName({
+        modelKey: 'gpt-5',
+        scopeKey: 'openai',
+        providerId: 'openai-api',
+        providerName: 'OpenAI API',
+        apiUrl: 'https://api.openai.com/v1',
+      }),
+    ).toBe('gpt-5 (OpenAI)');
+
+    expect(
+      formatCompactModelDisplayName({
+        modelKey: 'qwen3:8b',
+        scopeKey: 'ollama',
+        providerId: 'ollama',
+        providerName: 'Ollama (Local)',
+        apiUrl: 'http://127.0.0.1:11434/v1',
+      }),
+    ).toBe('qwen3:8b (Ollama-Local)');
+
+    expect(
+      formatCompactModelDisplayName({
+        modelKey: 'qwen3-8b',
+        scopeKey: 'lmstudio',
+        providerId: 'lmstudio',
+        providerName: 'LM Studio',
+        apiUrl: 'http://127.0.0.1:1234/v1',
+      }),
+    ).toBe('qwen3-8b (LMStudio)');
 
     expect(
       formatCompactModelDisplayName({
@@ -923,7 +1095,9 @@ providers:
       strip: false,
     });
     expect(
-      parseAllowedEffortsFromError("Invalid parameter reasoning_effort='xhigh': must be one of 'low', 'medium', 'high'"),
+      parseAllowedEffortsFromError(
+        "Invalid parameter reasoning_effort='xhigh': must be one of 'low', 'medium', 'high'",
+      ),
     ).toEqual(['low', 'medium', 'high']);
     expect(computeNextDowngradeAttempt('xhigh', 'reasoning_effort is not supported: xhigh')).toEqual({
       strip: true,
@@ -956,7 +1130,11 @@ providers:
       seenUnknown.push(payload.reasoning_effort);
       if (payload.reasoning_effort !== undefined) {
         res.writeHead(400, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: `Invalid value '${payload.reasoning_effort}'`, param: 'reasoning_effort' } }));
+        res.end(
+          JSON.stringify({
+            error: { message: `Invalid value '${payload.reasoning_effort}'`, param: 'reasoning_effort' },
+          }),
+        );
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -974,7 +1152,14 @@ providers:
       reasoningEffort: 'max',
     };
     const proxyUnknown = await startMockServer((_req, res) => {
-      void runCustomModelRequest(res, cfgMax, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, false, [cfgMax], false);
+      void runCustomModelRequest(
+        res,
+        cfgMax,
+        { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+        false,
+        [cfgMax],
+        false,
+      );
     });
     expect((await fetch(proxyUnknown)).status).toBe(200);
     expect(seenUnknown).toEqual(['max', 'xhigh', 'high', 'medium', 'low', undefined]);
@@ -988,7 +1173,9 @@ providers:
       seenOllama.push(payload.reasoning_effort);
       if (payload.reasoning_effort === 'max' || payload.reasoning_effort === 'xhigh') {
         res.writeHead(400, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: 'Unsupported reasoning_effort value', param: 'reasoning_effort' } }));
+        res.end(
+          JSON.stringify({ error: { message: 'Unsupported reasoning_effort value', param: 'reasoning_effort' } }),
+        );
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -1006,7 +1193,14 @@ providers:
       reasoningEffort: 'xhigh',
     };
     const proxyOllama = await startMockServer((_req, res) => {
-      void runCustomModelRequest(res, cfgOllama, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, false, [cfgOllama], false);
+      void runCustomModelRequest(
+        res,
+        cfgOllama,
+        { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+        false,
+        [cfgOllama],
+        false,
+      );
     });
     expect((await fetch(proxyOllama)).status).toBe(200);
     expect(seenOllama).toEqual(['max', 'xhigh', 'high']);
@@ -1367,5 +1561,79 @@ providers:
       apiMode: 'gemini_native',
     });
     expect(forbiddenRes.success).toBe(false);
+  });
+
+  it('caches loadHermesModels across unchanged calls and invalidates on file, writer, or process.env updates', () => {
+    const dir = makeTempDir();
+    const envVar = 'AGY_TEST_CACHE_KEY_FIXTURE';
+    const prevEnv = process.env[envVar];
+    process.env[envVar] = 'fixture-secret-alpha-1234';
+
+    try {
+      const yamlFile = path.join(dir, 'hermes_models.yaml');
+      fs.writeFileSync(
+        yamlFile,
+        [
+          'providers:',
+          '  openai:',
+          '    base_url: https://api.example.invalid/v1',
+          `    key_env: ${envVar}`,
+          '    models:',
+          '      demo-model:',
+          '        display_name: Cached Demo',
+          '        thinking_levels: off',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const baseStats = getHermesConfigCacheStats();
+      const first = loadHermesModels(dir);
+      expect(getHermesConfigCacheStats().misses).toBe(baseStats.misses + 1);
+      expect(first.models).toHaveLength(1);
+      expect(first.models[0].displayName).toBe('Cached Demo');
+      expect(first.models[0].apiKey).toBe('fixture-secret-alpha-1234');
+
+      // Mutating the returned snapshot must never poison the resident cache.
+      first.models[0].displayName = 'Mutated Outside';
+      first.models.push({ ...first.models[0], name: 'models/injected' });
+
+      const beforeSecond = getHermesConfigCacheStats();
+      const second = loadHermesModels(dir);
+      expect(getHermesConfigCacheStats().hits).toBe(beforeSecond.hits + 1);
+      expect(getHermesConfigCacheStats().misses).toBe(beforeSecond.misses);
+      expect(second.models).toHaveLength(1);
+      expect(second.models[0].displayName).toBe('Cached Demo');
+
+      // Changing a tracked process.env variable invalidates the cached snapshot automatically.
+      process.env[envVar] = 'fixture-secret-beta-5678';
+      const beforeEnvChange = getHermesConfigCacheStats();
+      const afterEnvChange = loadHermesModels(dir);
+      expect(getHermesConfigCacheStats().misses).toBe(beforeEnvChange.misses + 1);
+      expect(afterEnvChange.models[0].apiKey).toBe('fixture-secret-beta-5678');
+
+      // Atomic writes through configWriter invalidate immediately even within the same millisecond.
+      upsertDotEnvVars(dir, { [envVar]: 'fixture-secret-gamma-9012' });
+      const beforeDotEnvWrite = getHermesConfigCacheStats();
+      const afterDotEnvWrite = loadHermesModels(dir);
+      expect(getHermesConfigCacheStats().misses).toBe(beforeDotEnvWrite.misses + 1);
+      expect(afterDotEnvWrite.models[0].apiKey).toBe('fixture-secret-gamma-9012');
+
+      // Subsequent unchanged call hits the refreshed cache entry again.
+      const beforeCachedAgain = getHermesConfigCacheStats();
+      const cachedAgain = loadHermesModels(dir);
+      expect(getHermesConfigCacheStats().hits).toBe(beforeCachedAgain.hits + 1);
+      expect(getHermesConfigCacheStats().misses).toBe(beforeCachedAgain.misses);
+      expect(cachedAgain.models[0].apiKey).toBe('fixture-secret-gamma-9012');
+
+      // Explicit invalidation forces a fresh disk read.
+      invalidateHermesModelsCache(dir);
+      const beforeExplicit = getHermesConfigCacheStats();
+      loadHermesModels(dir);
+      expect(getHermesConfigCacheStats().misses).toBe(beforeExplicit.misses + 1);
+    } finally {
+      if (prevEnv === undefined) delete process.env[envVar];
+      else process.env[envVar] = prevEnv;
+      invalidateHermesModelsCache(dir);
+    }
   });
 });

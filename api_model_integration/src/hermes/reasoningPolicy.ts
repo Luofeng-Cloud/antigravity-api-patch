@@ -430,14 +430,11 @@ function matchStaticPolicy(
   }
 
   if (apiFormat === 'anthropic') {
-    if (
-      (prov === 'minimax' || prov === 'minimax-cn' || host.includes('minimax.')) &&
-      /minimax[-_.]?m3/i.test(shortModel)
-    ) {
+    if (/minimax[-_.]?m[34]/i.test(shortModel)) {
       return {
-        wireMode: 'minimax_adaptive',
-        adaptiveOnly: true,
-        reason: 'MiniMax M3 使用自适应思考模式（adaptive + reasoning_split）',
+        wireMode: 'reasoning_effort',
+        supported: ['low', 'medium', 'high', 'xhigh', 'max'],
+        reason: 'MiniMax M3/M4 (Anthropic) 支持 low/medium/high/xhigh/max 思考强度',
       };
     }
     if (!shortModel.includes('claude')) {

@@ -66,8 +66,7 @@ export function catalogModelSlug(model: CatalogIdentity, models: CatalogIdentity
   const legacy = legacyModelSlug(model);
   return models.filter((item) => legacyModelSlug(item) === legacy).length === 1 &&
     !models.some(
-      (item) =>
-        item.name !== model.name && (localModelSlug(item) === legacy || legacyLocalModelSlug(item) === legacy),
+      (item) => item.name !== model.name && (localModelSlug(item) === legacy || legacyLocalModelSlug(item) === legacy),
     )
     ? legacy
     : localModelSlug(model);
@@ -121,7 +120,7 @@ export interface OrchestratorRoleIds {
 }
 
 /**
- * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0–2.40.1
+ * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0–2.41.1
  * (`language_server` default Mendel table). Used as the base when upstream
  * `/v1internal:listExperiments` omits an explicit `orchestrator-model-roles` override.
  */
@@ -129,6 +128,26 @@ export const DEFAULT_NATIVE_ORCHESTRATOR_ROLES: OrchestratorRoleIds = {
   orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
   executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
 };
+
+/**
+ * Additional built-in Antigravity models not included in upstream's default
+ * `orchestrator-model-roles` table for each role, appended without reordering
+ * existing upstream entries or changing default first choices (`gemini-4-neon` /
+ * `gemini-4-hydrogen`).
+ */
+export const EXTRA_NATIVE_ORCHESTRATOR_ROLES: OrchestratorRoleIds = {
+  orchestrators: ['gemini-4-hydrogen', 'claude-sonnet-5-5'],
+  executors: ['gemini-4-carbon', 'claude-opus-5-5'],
+};
+
+/** Combine extra built-in native role IDs with opted-in custom role IDs (deduplicated). */
+export function withBuiltInOrchestratorRoles(customRoles: OrchestratorRoleIds): OrchestratorRoleIds {
+  const merge = (extra: string[], custom: string[]) => [...new Set([...extra, ...custom].filter(Boolean))];
+  return {
+    orchestrators: merge(EXTRA_NATIVE_ORCHESTRATOR_ROLES.orchestrators, customRoles.orchestrators),
+    executors: merge(EXTRA_NATIVE_ORCHESTRATOR_ROLES.executors, customRoles.executors),
+  };
+}
 
 export interface OptedInRoleModelLike {
   name: string;

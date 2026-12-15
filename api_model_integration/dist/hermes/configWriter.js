@@ -70,9 +70,7 @@ function maskSecret(secret) {
     return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
 }
 function asRecord(value) {
-    return value && typeof value === 'object' && !Array.isArray(value)
-        ? value
-        : undefined;
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
 }
 function asString(value) {
     return typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : '';
@@ -92,6 +90,7 @@ function writeFileAtomic(filename, contents, mode = 0o600) {
     try {
         fs.writeFileSync(temp, contents, { encoding: 'utf8', mode, flag: 'wx' });
         fs.renameSync(temp, filename);
+        (0, configLoader_1.invalidateHermesModelsCache)(path.dirname(filename));
     }
     finally {
         if (fs.existsSync(temp))
@@ -520,7 +519,11 @@ function summarizeSelectedModel(dataDirectory, modelKey, meta, entry, providerNa
         thinkingMode = 'off';
         supportsThinking = false;
     }
-    else if (rawEffort === 'low' || rawEffort === 'medium' || rawEffort === 'high' || rawEffort === 'xhigh' || rawEffort === 'max') {
+    else if (rawEffort === 'low' ||
+        rawEffort === 'medium' ||
+        rawEffort === 'high' ||
+        rawEffort === 'xhigh' ||
+        rawEffort === 'max') {
         thinkingMode = 'fixed';
         fixedEffort = rawEffort;
         thinkingLevels = [rawEffort];
@@ -596,12 +599,16 @@ function buildStateFromEntry(dataDirectory, scopeKey, entry, isCustom, dotEnv) {
     }
     const selectedModels = activeEntries.map(([modelKey, meta]) => summarizeSelectedModel(dataDirectory, modelKey, meta, entry, displayName, apiMode, scopeKey, providerId, resolvedUrl, (shortSlugCounts.get((0, providerRegistry_1.compactModelName)(modelKey)) || 0) > 1));
     const cache = resolvedUrl ? (0, modelDiscovery_1.readDiscoveryCache)(dataDirectory, scopeKey, resolvedUrl, secret) : undefined;
-    const isBaseUrlOverridden = Boolean(resolvedUrl && defaultBaseUrl && resolvedUrl.replace(/\/+$/, '').toLowerCase() !== defaultBaseUrl.replace(/\/+$/, '').toLowerCase());
+    const isBaseUrlOverridden = Boolean(resolvedUrl &&
+        defaultBaseUrl &&
+        resolvedUrl.replace(/\/+$/, '').toLowerCase() !== defaultBaseUrl.replace(/\/+$/, '').toLowerCase());
     return {
         scopeKey,
         providerId,
         name: displayName,
-        description: asString(entry.description) || preset?.description || (isCustom ? `自定义中转节点 (${resolvedUrl || '未填 URL'})` : ''),
+        description: asString(entry.description) ||
+            preset?.description ||
+            (isCustom ? `自定义中转节点 (${resolvedUrl || '未填 URL'})` : ''),
         apiMode,
         baseUrl: resolvedUrl,
         defaultBaseUrl,
@@ -614,7 +621,9 @@ function buildStateFromEntry(dataDirectory, scopeKey, entry, isCustom, dotEnv) {
         isCustom,
         enabled: entry.enabled !== false,
         selectedModels,
-        ...(cache ? { cachedModels: cache.models, cachedFetchedAt: cache.fetchedAt, cachedUsedFallback: cache.usedFallback } : {}),
+        ...(cache
+            ? { cachedModels: cache.models, cachedFetchedAt: cache.fetchedAt, cachedUsedFallback: cache.usedFallback }
+            : {}),
     };
 }
 function listProviderStates(dataDirectory) {
@@ -678,7 +687,9 @@ function listProviderStates(dataDirectory) {
             isCustom: false,
             enabled: true,
             selectedModels: [],
-            ...(cache ? { cachedModels: cache.models, cachedFetchedAt: cache.fetchedAt, cachedUsedFallback: cache.usedFallback } : {}),
+            ...(cache
+                ? { cachedModels: cache.models, cachedFetchedAt: cache.fetchedAt, cachedUsedFallback: cache.usedFallback }
+                : {}),
         });
     }
     const configuredExtra = remainingBuiltins.filter((p) => p.configured);
@@ -695,7 +706,9 @@ function resolveProviderSecretForDiscovery(dataDirectory, scopeKey, isCustom = f
     if (!entry && Array.isArray(doc.custom_providers)) {
         entry = doc.custom_providers.map(asRecord).find((item) => item && asString(item.name) === scopeKey);
     }
-    const rawYamlUrl = entry ? expandEnvRefs(asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api), dotEnv) : '';
+    const rawYamlUrl = entry
+        ? expandEnvRefs(asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api), dotEnv)
+        : '';
     const providerId = inferBuiltinProviderId(scopeKey, entry, rawYamlUrl);
     const preset = (0, providerRegistry_1.getHermesProvider)(providerId);
     const { claimedKeyEnvs, claimedBaseEnvs } = collectClaimedEnvs(doc, scopeKey);
@@ -884,8 +897,15 @@ function saveProviderCredentials(dataDirectory, input) {
     const updatedDotEnv = (0, dotenv_1.loadHermesDotEnv)(dataDirectory);
     const { secret: nextSecret } = resolveKeyEnvForProvider(scopeKey, providerId, entry, updatedDotEnv, isCustom);
     const nextBase = expandEnvRefs(asString(entry.base_url), updatedDotEnv);
-    const isOverridden = Boolean(preset?.defaultBaseUrl && nextBase && nextBase.replace(/\/+$/, '').toLowerCase() !== preset.defaultBaseUrl.replace(/\/+$/, '').toLowerCase());
-    if (!isCustom && modelsCount === 0 && !nextSecret && !isOverridden && doc.providers && typeof doc.providers === 'object') {
+    const isOverridden = Boolean(preset?.defaultBaseUrl &&
+        nextBase &&
+        nextBase.replace(/\/+$/, '').toLowerCase() !== preset.defaultBaseUrl.replace(/\/+$/, '').toLowerCase());
+    if (!isCustom &&
+        modelsCount === 0 &&
+        !nextSecret &&
+        !isOverridden &&
+        doc.providers &&
+        typeof doc.providers === 'object') {
         delete doc.providers[scopeKey];
     }
     writeYamlDoc(yamlPath, doc, header);

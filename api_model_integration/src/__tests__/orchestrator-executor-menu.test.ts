@@ -163,11 +163,7 @@ function buildMenuDom(
   const settingsStore = {
     getState: () => ({
       getPrefValue: (key: string) =>
-        key === 'orchestratorExecutorModel'
-          ? currentExecPref
-          : key === 'orchestratorModel'
-            ? currentPlannerPref
-            : 0,
+        key === 'orchestratorExecutorModel' ? currentExecPref : key === 'orchestratorModel' ? currentPlannerPref : 0,
       setPrefValue,
       setPrefValues,
     }),
@@ -176,7 +172,9 @@ function buildMenuDom(
   const modelSelectorCtx = {
     modelOptions: opts.executors,
     orchestratorExecutors: opts.executors,
-    orchestratorPlanners: opts.planners ?? [{ label: 'Gemini 4 Neon High', value: 1001, modelId: 'gemini-4-neon-high' }],
+    orchestratorPlanners: opts.planners ?? [
+      { label: 'Gemini 4 Neon High', value: 1001, modelId: 'gemini-4-neon-high' },
+    ],
     orchestratorDefaultPlanner: opts.defaultPlanner ?? {
       label: 'Gemini 4 Neon High',
       value: 1001,
@@ -299,6 +297,12 @@ describe('Model selector standalone Executor row and interactive submenus', () =
     expect(execRow?.getAttribute('data-ag-executor-row')).toBe('1');
     expect(execRow?.getAttribute('data-testid')).toBe('model-selector-executor');
     expect(execRow?.querySelector('[data-ag-executor-model="1"]')?.textContent).toBe('Gemini 4 Hydrogen High');
+    expect(execRow?.hasAttribute('title')).toBe(false);
+
+    // Hot-reload safety: any stale native title tooltip attribute is stripped on resync
+    execRow?.setAttribute('title', 'Executor: stale tooltip');
+    ctx.syncExecutorMenuRows(dom.window.document);
+    expect(execRow?.hasAttribute('title')).toBe(false);
   });
 
   it('opens 2nd-level model menu and 3rd-level thinking effort flyout, and commits selection via setPrefValue', () => {
@@ -336,6 +340,7 @@ describe('Model selector standalone Executor row and interactive submenus', () =
     lowEffortBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     expect(setPrefValue).toHaveBeenCalledWith('orchestratorExecutorModel', 91);
     expect(execRow.querySelector('[data-ag-executor-model="1"]')?.textContent).toBe('mimo-v2.6-pro (MiMo) Low');
+    expect(execRow.hasAttribute('title')).toBe(false);
     expect(setIsOpen).toHaveBeenCalledWith(false);
     expect(dom.window.document.querySelector('[data-ag-executor-submenu="1"]')).toBeNull();
     expect(dom.window.document.querySelector('[data-ag-executor-effort-menu="1"]')).toBeNull();
@@ -403,6 +408,16 @@ describe('Model selector standalone Executor row and interactive submenus', () =
   it('keeps theme.css rules and manifest.json integrity aligned', () => {
     expect(themeCssSource).toContain('.ag-executor-row[data-ag-open="1"]');
     expect(themeCssSource).toContain('.ag-executor-submenu .ag-executor-family-item[data-selected="true"]');
+    expect(themeCssSource).toContain(
+      'html[data-ag-active-ios="27"][data-ag-ios-tinted="true"][data-ag-i18n="zh"] body .ag-lang-seg-btn[data-ag-set-i18n="true"]',
+    );
+    expect(themeCssSource).toContain(
+      'html[data-ag-active-native="true"][data-ag-theme-mode][data-ag-i18n="zh"] body .ag-lang-seg-btn[data-ag-set-i18n="true"]',
+    );
+    expect(themeCssSource).toContain(
+      'html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"][data-ag-i18n="zh"] body',
+    );
+    expect(themeCssSource).toContain('html[data-ag-active-ios] body .ag-lang-seg,');
 
     for (const [file, meta] of Object.entries(manifestJson.files)) {
       const buf = readFileSync(resolve('theme-patch/core', file));
@@ -410,5 +425,29 @@ describe('Model selector standalone Executor row and interactive submenus', () =
       expect(buf.length, `${file} byte size mismatch`).toBe(meta.bytes);
       expect(sha, `${file} sha256 mismatch`).toBe(meta.sha256);
     }
+  });
+
+  it('mounts theme switcher and language toggle when native 2.41.1 zh-CN renders "主题" label', () => {
+    const { dom } = bootRuntime();
+    const doc = dom.window.document;
+    const dialog = doc.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    const card = doc.createElement('div');
+    const row = doc.createElement('div');
+    row.className = 'flex items-center justify-between';
+    const label = doc.createElement('span');
+    label.textContent = '主题';
+    const control = doc.createElement('div');
+    control.textContent = 'System';
+    row.append(label, control);
+    card.append(row);
+    dialog.append(card);
+    doc.body.append(dialog);
+
+    const win = dom.window as unknown as { __ag_mount_settings_fn?: () => void };
+    win.__ag_mount_settings_fn?.();
+
+    expect(dialog.querySelector('#ag-settings-preset-row')).not.toBeNull();
+    expect(dialog.querySelector('#ag-settings-lang-switch')).not.toBeNull();
   });
 });

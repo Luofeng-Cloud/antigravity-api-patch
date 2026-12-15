@@ -97,6 +97,7 @@ const upstreamRequests = new Set<http.ClientRequest>();
 export function markLocalCatalogFastRefresh(ttlMs = 10_000): void {
   const bounded = Number.isFinite(ttlMs) ? Math.max(0, Math.min(30_000, Math.floor(ttlMs))) : 10_000;
   localCatalogFastRefreshUntil = bounded > 0 ? Date.now() + bounded : 0;
+  invalidateHermesModelsCache?.();
 }
 
 function trackUpstream(request: http.ClientRequest): void {
@@ -154,11 +155,12 @@ import {
   localModelSlug,
   mergeCloudCodeCatalog,
   mergeOrchestratorModelRoles,
+  withBuiltInOrchestratorRoles,
   type GroupedModelSourceItem,
   type OrchestratorRoleIds,
 } from './proxy/modelCatalog';
 import { allocateModelIdentities, ModelIdentity } from './modelIdentity';
-import { loadHermesModels, type HermesConfigSnapshot } from './hermes/configLoader';
+import { invalidateHermesModelsCache, loadHermesModels, type HermesConfigSnapshot } from './hermes/configLoader';
 
 // Custom request transport
 import { runCustomModelRequest, getProxyMetrics, stopCustomRequests } from './proxy/customRequest';
@@ -273,7 +275,11 @@ function extractUpstream512kCheckpointer(upstream: unknown): { experiments: Reco
 }
 
 function resolveNativeThinkingLevel(model: CustomModel): number | undefined {
-  if (typeof model.nativeThinkingLevel === 'number' && Number.isInteger(model.nativeThinkingLevel) && model.nativeThinkingLevel > 0) {
+  if (
+    typeof model.nativeThinkingLevel === 'number' &&
+    Number.isInteger(model.nativeThinkingLevel) &&
+    model.nativeThinkingLevel > 0
+  ) {
     return model.nativeThinkingLevel;
   }
   switch (model.reasoningEffort) {
@@ -611,20 +617,20 @@ function forwardCloudCodeCatalog(
 }
 
 /**
- * Catalog IDs of enabled models that opted into the native Orchestrator/Executor
- * role pickers. Allocation is skipped entirely while no enabled model opts in,
- * because the language server polls `/v1internal:listExperiments` continuously.
+ * Catalog IDs to expose in the native Orchestrator/Executor role pickers:
+ * always includes extra built-in Antigravity models, plus any enabled custom
+ * models that opted in. Identity allocation is still skipped while no enabled
+ * custom model opts in, because the language server polls `/v1internal:listExperiments`
+ * continuously.
  */
 function optedInOrchestratorRoleIds(): OrchestratorRoleIds {
   const models = loadCustomModels();
   if (
-    !models.some(
-      (model) => model.enabled !== false && Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0,
-    )
+    !models.some((model) => model.enabled !== false && Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0)
   ) {
-    return { orchestrators: [], executors: [] };
+    return withBuiltInOrchestratorRoles({ orchestrators: [], executors: [] });
   }
-  return collectOptedInOrchestratorRoleIds(models, modelIdentities(models));
+  return withBuiltInOrchestratorRoles(collectOptedInOrchestratorRoleIds(models, modelIdentities(models)));
 }
 
 function decodeExperimentsBody(rawBody: Buffer, encodingHeader: string | string[] | undefined): Buffer | undefined {
@@ -1034,11 +1040,7 @@ export function rewriteAnthropicThinkingSignatures(
   }
 
   // 2. Native Anthropic Messages format (`messages[].content[]` or `request.messages[].content[]`)
-  const msgContainer = Array.isArray(reqNode.messages)
-    ? reqNode
-    : Array.isArray(cloned.messages)
-      ? cloned
-      : undefined;
+  const msgContainer = Array.isArray(reqNode.messages) ? reqNode : Array.isArray(cloned.messages) ? cloned : undefined;
   if (msgContainer && Array.isArray(msgContainer.messages)) {
     const messages = msgContainer.messages as Record<string, unknown>[];
     let lastRealUserIdx = -1;
@@ -1066,8 +1068,9 @@ export function rewriteAnthropicThinkingSignatures(
       if (hasToolUse) {
         hasActiveToolChain = true;
         const first = entry.content[0] as Record<string, unknown> | undefined;
-        const startsWithThinking =
-          Boolean(first && typeof first === 'object' && (first.type === 'thinking' || first.type === 'redacted_thinking'));
+        const startsWithThinking = Boolean(
+          first && typeof first === 'object' && (first.type === 'thinking' || first.type === 'redacted_thinking'),
+        );
         if (!startsWithThinking) tailToolTurnMissingThinking = true;
       }
     }
@@ -1107,10 +1110,7 @@ export function rewriteAnthropicThinkingSignatures(
     }
   }
 
-  if (
-    (scope === 'all' && strippedInActiveToolChain) ||
-    (disableThinkingIfTailMissing && tailToolTurnMissingThinking)
-  ) {
+  if ((scope === 'all' && strippedInActiveToolChain) || (disableThinkingIfTailMissing && tailToolTurnMissingThinking)) {
     if (disableThinkingConfigOnPayload(cloned)) {
       disabledThinking = true;
       changed = true;
@@ -1200,7 +1200,7 @@ export function ensureCloudCodeFunctionCallSignatures(reqBody: Buffer): Buffer {
 function rewriteCloudCodeThoughtSignatures(reqBody: Buffer): Buffer | undefined {
   try {
     const parsed = JSON.parse(reqBody.toString('utf8'));
-    const reqObj = (parsed && typeof parsed === 'object' ? (parsed.request || parsed) : null) as Record<
+    const reqObj = (parsed && typeof parsed === 'object' ? parsed.request || parsed : null) as Record<
       string,
       unknown
     > | null;
@@ -1255,7 +1255,7 @@ function rewriteCloudCodeThoughtSignatures(reqBody: Buffer): Buffer | undefined 
           hadThought ||
           'thought_signature' in source ||
           source.thoughtSignature !== copy.thoughtSignature ||
-          ('thoughtSignature' in source) !== ('thoughtSignature' in copy);
+          'thoughtSignature' in source !== 'thoughtSignature' in copy;
         if (partChanged) {
           entryChanged = true;
           newParts.push(copy);
@@ -1355,7 +1355,9 @@ function forwardToGoogle(
   const options: https.RequestOptions = {
     method: req.method,
     headers: headers as Record<string, string>,
-    ...(retriedTransport ? { agent: false } : {}),
+    // Generation streams often wait tens of seconds during thinking; use a fresh
+    // socket so pooled idle connections dropped by TUN/NAT nodes never stall turns.
+    ...(isGeneration || retriedTransport ? { agent: false } : {}),
   };
 
   let nativeResponse: http.IncomingMessage | undefined;
@@ -1531,6 +1533,10 @@ function forwardToGoogle(
       res.writeHead(proxyRes.statusCode || 200, forwardingHeaders(proxyRes.headers));
       proxyRes.pipe(res);
     }
+  });
+
+  proxyReq.on?.('socket', (socket) => {
+    socket?.setKeepAlive?.(true, 15_000);
   });
 
   proxyReq.on('error', (err) => {
@@ -2284,7 +2290,14 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
               req.headers as Record<string, string | string[] | undefined>,
               res,
             ).then(() => {
-              handleCustomModelRequest(res, matchedCustomModel, prepared.body as GeminiRequestBody, isStream, true, prepared);
+              handleCustomModelRequest(
+                res,
+                matchedCustomModel,
+                prepared.body as GeminiRequestBody,
+                isStream,
+                true,
+                prepared,
+              );
             });
             return;
           }
@@ -2459,6 +2472,7 @@ export function stopProxy(): Promise<void> {
     stopCustomRequests();
     cloudCodeRouting?.clear();
     anthropicStripThinkingSessions.clear();
+    invalidateHermesModelsCache?.();
     lastNativeCloudCodeCatalog = undefined;
     localCatalogFastRefreshUntil = 0;
     if (server) {

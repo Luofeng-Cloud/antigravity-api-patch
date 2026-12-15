@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DEFAULT_NATIVE_ORCHESTRATOR_ROLES = exports.THINKING_LEVEL_ORDER = void 0;
+exports.EXTRA_NATIVE_ORCHESTRATOR_ROLES = exports.DEFAULT_NATIVE_ORCHESTRATOR_ROLES = exports.THINKING_LEVEL_ORDER = void 0;
 exports.parseThinkingVariantName = parseThinkingVariantName;
 exports.legacyModelSlug = legacyModelSlug;
 exports.legacyLocalModelSlug = legacyLocalModelSlug;
@@ -8,6 +8,7 @@ exports.localModelSlug = localModelSlug;
 exports.catalogModelSlug = catalogModelSlug;
 exports.matchesModelSlug = matchesModelSlug;
 exports.catalogDisplayNames = catalogDisplayNames;
+exports.withBuiltInOrchestratorRoles = withBuiltInOrchestratorRoles;
 exports.collectOptedInOrchestratorRoleIds = collectOptedInOrchestratorRoleIds;
 exports.mergeOrchestratorModelRoles = mergeOrchestratorModelRoles;
 exports.buildCustomGroupedModels = buildCustomGroupedModels;
@@ -102,7 +103,7 @@ function catalogDisplayNames(models, upstream = {}) {
     return labels;
 }
 /**
- * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0–2.40.1
+ * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0–2.41.1
  * (`language_server` default Mendel table). Used as the base when upstream
  * `/v1internal:listExperiments` omits an explicit `orchestrator-model-roles` override.
  */
@@ -110,6 +111,24 @@ exports.DEFAULT_NATIVE_ORCHESTRATOR_ROLES = {
     orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
     executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
 };
+/**
+ * Additional built-in Antigravity models not included in upstream's default
+ * `orchestrator-model-roles` table for each role, appended without reordering
+ * existing upstream entries or changing default first choices (`gemini-4-neon` /
+ * `gemini-4-hydrogen`).
+ */
+exports.EXTRA_NATIVE_ORCHESTRATOR_ROLES = {
+    orchestrators: ['gemini-4-hydrogen', 'claude-sonnet-5-5'],
+    executors: ['gemini-4-carbon', 'claude-opus-5-5'],
+};
+/** Combine extra built-in native role IDs with opted-in custom role IDs (deduplicated). */
+function withBuiltInOrchestratorRoles(customRoles) {
+    const merge = (extra, custom) => [...new Set([...extra, ...custom].filter(Boolean))];
+    return {
+        orchestrators: merge(exports.EXTRA_NATIVE_ORCHESTRATOR_ROLES.orchestrators, customRoles.orchestrators),
+        executors: merge(exports.EXTRA_NATIVE_ORCHESTRATOR_ROLES.executors, customRoles.executors),
+    };
+}
 /**
  * Collect unique base catalog IDs for enabled custom models that opted into native
  * Orchestrator/Executor pickers. Thinking-level variants collapse to their shared base ID

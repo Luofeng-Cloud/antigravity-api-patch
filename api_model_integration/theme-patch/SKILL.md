@@ -11,7 +11,7 @@ description: Antigravity 昼夜双模式独立主题与深度汉化运行时补�
 >   - **深色模式（Dark）**：支持 `原生`（`native`）、`ios27`（`ios-27-mono`，默认启动预设）、`极夜炭灰`（`dark-gray` · 快捷栏简名：`炭灰`）、`暗夜深蓝`（`dark-blue` · 简名：`深蓝`）四档切换；
 >   - **全局共享能力**：全面沿用 Antigravity 官方原生字体设置，集成原型安全全界面深度汉化词典、缩放快捷键修复、内置浏览器视图 `[data-has-browser-hole="true"]` 透明打孔视觉一致与 Windows `titleBarOverlay` 防白块自愈，以及基于 `node:sqlite` 的同行实时会话指标胶囊与悬停快切面板（`ios27` 预设支持实时调节玻璃透明度 `0.56`/50% 与自主调色 `auto`/`20%`）。
 > - **核心执行原则**：
->   1. **通过 `install.mjs` 部署，不手工重写内核**：全部样式、词典、DOM 引擎与守护进程已封装在 `core/` 目录中，运行 `node install.mjs` 即可完成部署与自检；
+>   1. **通过 `install.mjs` 部署，不手工重写内核**：全部样式、词典、DOM 引擎与守护进程已封装在 `core/` 目录中，运行 `node install.mjs` 即可完成部署与自检；若改动 `core/` 内核源码，须先执行 `node install.mjs build-manifest` 刷新 `manifest.json`，并同步跑通项目根目录 `npm test`（`runtime.js` 同时承担主补丁 `Orchestrator / Executor` 独立菜单行 `syncExecutorMenuRows` / `[data-ag-executor-row="1"]` 的注入，受 `orchestrator-executor-menu.test.ts` 保护）；
 >   2. **个性化修改仅在 `user/` 层进行**：`user/` 目录在安装更新时保留现有配置，修改保存后守护进程会在约 2.5 秒内自动热重载生效。
 
 ---
@@ -102,7 +102,6 @@ node install.mjs verify
     "metrics": true,
     "composerFocusBorder": true,
     "deadlockHealer": true,
-    "zoomShortcuts": true,
     "customCss": true,
     "customJs": true
   },
@@ -110,6 +109,9 @@ node install.mjs verify
     "--ag-chat-font-size": "16px",
     "--ag-composer-focus-hover": "#74221A",
     "--ag-dark-composer-focus-hover": "#3B82F6"
+  },
+  "pricing": {
+    "gemini-4-argon": { "in": 2, "cache": 0.1, "out": 10 }
   }
 }
 ```
@@ -117,8 +119,9 @@ node install.mjs verify
 - **`darkPreset`（深色模式预设）**：`"native"`（原生）、`"ios-27-mono"`（ios27，默认启动预设）、`"dark-gray"`（极夜炭灰 / 简名：炭灰）、`"dark-blue"`（暗夜深蓝 / 简名：深蓝）；历史别名 `"ios-18"`、`"ios-27"` 等会自动平滑迁移为 `"ios-27-mono"`。
 - **`glassOpacity`（玻璃透明度）**：`0.20 ~ 0.92` 浮点数（默认 `0.56`，即 `液态 50%`），作用于 `ios27` 液态玻璃预设，可在「系统设置 → 外观界面」通过滑块热调节并回写。
 - **`iosTintColor` / `iosTintStrength`（`ios27` 自主调色）**：底座染色的主色调与浓度；`iosTintColor` 默认 `"auto"`（浅色黑 `#000000` / 深色白 `#FFFFFF`，亦可设为任意 `#RRGGBB` 十六进制色），`iosTintStrength` 范围 `0 ~ 100`（默认 `20`，即 `20%`；设 `0` 为纯净无色）。
-- **`modules`**：支持独立开关子模块；若将顶层 `"enabled": false` 保存，页面将在约 2.5 秒内无损卸载样式并还原英文界面。
+- **`modules`**：支持独立开关子模块（默认模板省略的 `zoomShortcuts` 在 `daemon.mjs` 中默认开启，如需关闭可显式设为 `false`）；若将顶层 `"enabled": false` 保存，页面将在约 2.5 秒内无损卸载样式并还原英文界面。
 - **`themeVars`**：由 `runtime.js` 编译注入至 `<style id="ag-user-theme-vars">`（`--ag-dark-*` 仅作用于深色模式，`--ag-*` 作用于全局，标准色彩变量仅作用于浅色模式）。
+- **`pricing`**：按模型 ID 前缀/名称配置实时指标胶囊的费用估算单价（`in`、`cache`、`out`，美元/百万 Token），会与 `core/daemon.mjs` 内置的 `DEFAULT_MODEL_PRICING` 合并并支持热重载。
 
 ### 2. 追加 CSS（编辑 `user/custom.css`）
 编写标准 CSS 即可，注入至 `<style id="antigravity-user-custom-style">` 拥有最高覆盖优先级。
@@ -128,7 +131,7 @@ node install.mjs verify
 
 ### 4. 自定义 JS 扩展（编辑 `user/custom.js`）
 在独立 `try/catch` 沙箱中执行，接收 `ctx`（别名 `boot`）：
-- `ctx.version`、`ctx.preset`、`ctx.config`、`ctx.modules`、`ctx.themeVars`、`ctx.dict`、`ctx.metrics`、`ctx.syncPreset()`、`ctx.applyGlassOpacity(val, persist)`、`ctx.ensureMetricsPill(true)`、`ctx.onCleanup(fn)`。
+- `ctx.version`、`ctx.preset`、`ctx.config`、`ctx.modules`、`ctx.features`、`ctx.themeVars`、`ctx.dict`、`ctx.metrics`、`ctx.syncPreset()`、`ctx.applyGlassOpacity(val, persist)`、`ctx.applyIosTint(color, strength, persist)`、`ctx.applyI18n(enabled)`、`ctx.ensureMetricsPill(true)`、`ctx.syncExecutorMenuRows()`、`ctx._executorMenu`、`ctx.onCleanup(fn)`。
 
 ### 5. 安全模式、回滚与卸载
 ```bash

@@ -13,6 +13,7 @@ import { loadHermesModels } from '../hermes/configLoader';
 import * as hermesConfigWriter from '../hermes/configWriter';
 import { discoverProviderModels } from '../hermes/modelDiscovery';
 import * as providerRegistry from '../hermes/providerRegistry';
+import * as modelCatalog from '../proxy/modelCatalog';
 import * as modelUtils from '../proxy/modelUtils';
 
 const tempDirs: string[] = [];
@@ -51,6 +52,7 @@ function loadCustomIpc(options: {
     './hermes/configWriter': hermesConfigWriter,
     './hermes/modelDiscovery': { discoverProviderModels },
     './hermes/providerRegistry': providerRegistry,
+    './proxy/modelCatalog': modelCatalog,
     './proxy/modelUtils': modelUtils,
   };
   const mod = { exports: {} as Record<string, unknown> };
@@ -74,7 +76,10 @@ function loadCustomIpc(options: {
       configureLiveModelRefresh: (runtime: Record<string, unknown>) => void;
       refreshLiveAntigravityModels: (sender?: unknown) => Promise<Record<string, unknown>>;
       RENDERER_MODEL_REFRESH_SCRIPT: string;
+      MENDEL_POLLER_TRIGGER_SCRIPT: string;
+      MENDEL_POLLER_CLEANUP_SCRIPT: string;
       buildRendererRefreshScript: (roleIds?: { orchestrators: string[]; executors: string[] }) => string;
+      scheduleStartupOrchestratorRoleSync: (wc: unknown) => void;
     },
   };
 }
@@ -296,7 +301,11 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
     };
     const refreshModels4 = vi.fn(async () => undefined);
     const root4 = dom4.window.document.getElementById('root') as unknown as Record<string, unknown>;
-    const childFiber4 = { memoizedProps: { refreshModels: refreshModels4, modelOptions: [] }, child: null, sibling: null };
+    const childFiber4 = {
+      memoizedProps: { refreshModels: refreshModels4, modelOptions: [] },
+      child: null,
+      sibling: null,
+    };
     const hostRoot4 = {
       memoizedProps: { value: lsClient },
       memoizedState: { memoizedState: [roleProvider], next: null },
@@ -338,6 +347,276 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
     dom4.window.close();
   });
 
+  it('scheduleStartupOrchestratorRoleSync exposes all built-in native models even without custom opt-ins', async () => {
+    vi.useFakeTimers();
+    try {
+      const home = mkdtempSync(path.join(tmpdir(), 'agy-startup-roles-'));
+      tempDirs.push(home);
+      const executedScripts: string[] = [];
+      const hubWc = {
+        id: 7,
+        isDestroyed: () => false,
+        getType: () => 'window',
+        getURL: () => 'https://127.0.0.1:13979/c/demo',
+        executeJavaScript: vi.fn(async (script: string) => {
+          executedScripts.push(script);
+          return { ok: true, method: 'refreshModels' };
+        }),
+      };
+
+      const loaded = loadCustomIpc({ homePath: home, httpsRequest: vi.fn(), allWebContents: [hubWc] });
+      loaded.exports.configureLiveModelRefresh({
+        getLsPort: () => 13979,
+        getLsCsrfToken: () => 'tok',
+        markFastRefresh: vi.fn(),
+      });
+
+      loaded.exports.scheduleStartupOrchestratorRoleSync(hubWc);
+      await vi.advanceTimersByTimeAsync(2000);
+      // The attempt injects the role-provider patch first, then the gate probe.
+      expect(executedScripts.length).toBeGreaterThanOrEqual(1);
+      const rolePatchScript = executedScripts[0];
+
+      const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+        runScripts: 'outside-only',
+      });
+      const baseRolesJson = JSON.stringify({
+        orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5'],
+        executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
+      });
+      const roleProvider = {
+        getState: () => baseRolesJson,
+        onDidChange: (_cb: (v: string) => void) => ({ dispose: () => undefined }),
+      };
+      const refreshModels = vi.fn(async () => undefined);
+      const root = dom.window.document.getElementById('root') as unknown as Record<string, unknown>;
+      const childFiber = { memoizedProps: { refreshModels, modelOptions: [] }, child: null, sibling: null };
+      const hostRoot = {
+        memoizedProps: {},
+        memoizedState: { memoizedState: [roleProvider], next: null },
+        child: childFiber,
+        sibling: null,
+        return: null,
+      };
+      root['__reactContainer$startup'] = { stateNode: { current: hostRoot } };
+
+      const res = await runInContext(rolePatchScript, dom.getInternalVMContext());
+      expect(res).toEqual({ ok: true, method: 'refreshModels' });
+      expect(JSON.parse(roleProvider.getState())).toEqual({
+        orchestrators: [
+          'gemini-4-neon',
+          'gemini-4-carbon',
+          'claude-opus-5-5',
+          'gemini-4-hydrogen',
+          'claude-sonnet-5-5',
+        ],
+        executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5', 'gemini-4-carbon', 'claude-opus-5-5'],
+      });
+      dom.window.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('scheduleStartupOrchestratorRoleSync triggers Mendel pollers while gate closed, cleans up once open, then stops', async () => {
+    vi.useFakeTimers();
+    try {
+      const home = mkdtempSync(path.join(tmpdir(), 'agy-startup-retry-'));
+      tempDirs.push(home);
+      const executedKinds: Array<'patch' | 'probe' | 'trigger' | 'cleanup'> = [];
+      // The probe answers "gate still closed" until the LS finally repolls and the
+      // experiment flag lands, which is exactly the cold-start race being fixed.
+      let gateOpen = false;
+      const hubWc = {
+        id: 8,
+        isDestroyed: () => false,
+        getType: () => 'window',
+        getURL: () => 'https://127.0.0.1:13979/c/demo',
+        executeJavaScript: vi.fn(async (script: string) => {
+          if (script.includes('gatingFlags')) {
+            executedKinds.push('probe');
+            return {
+              ok: true,
+              gateOpen,
+              gatingFlags: gateOpen ? [] : ['enable-orchestrator-model-selection'],
+              plannerCount: gateOpen ? 17 : 0,
+              executorCount: gateOpen ? 28 : 0,
+              hasOrchestratorPick: gateOpen,
+            };
+          }
+          if (script.includes('__agMendelPollerCleanup')) {
+            executedKinds.push('cleanup');
+            return { ok: true };
+          }
+          if (script.includes('__agMendelPollers')) {
+            executedKinds.push('trigger');
+            return { ok: true, triggered: 1 };
+          }
+          executedKinds.push('patch');
+          return { ok: true, method: 'refreshModels' };
+        }),
+      };
+
+      const loaded = loadCustomIpc({ homePath: home, httpsRequest: vi.fn(), allWebContents: [hubWc] });
+      loaded.exports.configureLiveModelRefresh({
+        getLsPort: () => 13979,
+        getLsCsrfToken: () => 'tok',
+        markFastRefresh: vi.fn(),
+      });
+
+      loaded.exports.scheduleStartupOrchestratorRoleSync(hubWc);
+
+      // Before the gate opens, every attempt runs: role patch -> probe -> Mendel poller trigger.
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(executedKinds).toEqual(['patch', 'probe', 'trigger']);
+      await vi.advanceTimersByTimeAsync(4000); // next attempt at +6s
+      expect(executedKinds.length).toBe(6);
+      await vi.advanceTimersByTimeAsync(6000); // next attempt at +12s
+      expect(executedKinds.length).toBe(9);
+      expect(executedKinds.filter((k) => k === 'trigger')).toHaveLength(3);
+      expect(executedKinds.filter((k) => k === 'cleanup')).toHaveLength(0);
+
+      // The language server finally repolls and the experiment gate opens after the Mendel trigger.
+      gateOpen = true;
+      await vi.advanceTimersByTimeAsync(8000); // next attempt at +20s
+      const afterOpen = executedKinds.length;
+      expect(executedKinds.slice(9)).toEqual(['patch', 'probe', 'cleanup']);
+      expect(executedKinds.filter((k) => k === 'trigger')).toHaveLength(3);
+      expect(executedKinds.filter((k) => k === 'cleanup')).toHaveLength(1);
+
+      // No further attempts once the gate is open and the native pickers are populated.
+      await vi.advanceTimersByTimeAsync(130000);
+      expect(executedKinds.length).toBe(afterOpen);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('scheduleStartupOrchestratorRoleSync cleans up Mendel pollers when the ladder finishes with gate closed', async () => {
+    vi.useFakeTimers();
+    try {
+      const home = mkdtempSync(path.join(tmpdir(), 'agy-startup-exhaust-'));
+      tempDirs.push(home);
+      const executedKinds: Array<'patch' | 'probe' | 'trigger' | 'cleanup'> = [];
+      const hubWc = {
+        id: 10,
+        isDestroyed: () => false,
+        getType: () => 'window',
+        getURL: () => 'https://127.0.0.1:13979/c/demo',
+        executeJavaScript: vi.fn(async (script: string) => {
+          if (script.includes('gatingFlags')) {
+            executedKinds.push('probe');
+            return { ok: true, gateOpen: false, plannerCount: 0, executorCount: 0 };
+          }
+          if (script.includes('__agMendelPollerCleanup')) {
+            executedKinds.push('cleanup');
+            return { ok: true };
+          }
+          if (script.includes('__agMendelPollers')) {
+            executedKinds.push('trigger');
+            return { ok: true, triggered: 1 };
+          }
+          executedKinds.push('patch');
+          return { ok: true, method: 'refreshModels' };
+        }),
+      };
+
+      const loaded = loadCustomIpc({ homePath: home, httpsRequest: vi.fn(), allWebContents: [hubWc] });
+      loaded.exports.configureLiveModelRefresh({
+        getLsPort: () => 13979,
+        getLsCsrfToken: () => 'tok',
+        markFastRefresh: vi.fn(),
+      });
+
+      loaded.exports.scheduleStartupOrchestratorRoleSync(hubWc);
+      await vi.advanceTimersByTimeAsync(125000);
+
+      expect(executedKinds.filter((k) => k === 'trigger')).toHaveLength(7);
+      expect(executedKinds.filter((k) => k === 'cleanup')).toHaveLength(1);
+      expect(executedKinds[executedKinds.length - 1]).toBe('cleanup');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('MENDEL_POLLER_TRIGGER_SCRIPT invokes registered pollers safely and MENDEL_POLLER_CLEANUP_SCRIPT releases them', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'agy-mendel-scripts-'));
+    tempDirs.push(home);
+    const loaded = loadCustomIpc({ homePath: home, httpsRequest: vi.fn() });
+
+    const dom = new JSDOM('<!doctype html><html><body></body></html>', { runScripts: 'outside-only' });
+    const ctx = dom.getInternalVMContext() as Record<string, unknown>;
+    const goodPoller = vi.fn();
+    const throwingPoller = vi.fn(() => {
+      throw new Error('transient');
+    });
+    const cleanupHook = vi.fn(() => {
+      (ctx.__agMendelPollers as unknown[]).length = 0;
+    });
+    ctx.__agMendelPollers = [
+      { id: 1, fn: goodPoller },
+      { id: 2, fn: throwingPoller },
+    ];
+    ctx.__agMendelPollerCleanup = cleanupHook;
+
+    const triggerRes = await runInContext(loaded.exports.MENDEL_POLLER_TRIGGER_SCRIPT, dom.getInternalVMContext());
+    expect(triggerRes).toEqual({ ok: true, triggered: 1 });
+    expect(goodPoller).toHaveBeenCalledTimes(1);
+    expect(throwingPoller).toHaveBeenCalledTimes(1);
+
+    const cleanupRes = await runInContext(loaded.exports.MENDEL_POLLER_CLEANUP_SCRIPT, dom.getInternalVMContext());
+    expect(cleanupRes).toEqual({ ok: true });
+    expect(cleanupHook).toHaveBeenCalledTimes(1);
+    expect(ctx.__agMendelPollers).toEqual([]);
+
+    // Fallback cleanup when __agMendelPollerCleanup is absent
+    delete ctx.__agMendelPollerCleanup;
+    ctx.__agMendelPollers = [{ id: 3, fn: goodPoller }];
+    const fallbackRes = await runInContext(loaded.exports.MENDEL_POLLER_CLEANUP_SCRIPT, dom.getInternalVMContext());
+    expect(fallbackRes).toEqual({ ok: true });
+    expect(ctx.__agMendelPollers).toEqual([]);
+    dom.window.close();
+  });
+
+  it('scheduleStartupOrchestratorRoleSync stops retrying when the Hub WebContents is gone', async () => {
+    vi.useFakeTimers();
+    try {
+      const home = mkdtempSync(path.join(tmpdir(), 'agy-startup-gone-'));
+      tempDirs.push(home);
+      let destroyed = false;
+      const executedScripts: string[] = [];
+      const hubWc = {
+        id: 9,
+        isDestroyed: () => destroyed,
+        getType: () => 'window',
+        getURL: () => 'https://127.0.0.1:13979/c/demo',
+        executeJavaScript: vi.fn(async (script: string) => {
+          executedScripts.push(script);
+          return { ok: true, gateOpen: false, plannerCount: 0, executorCount: 0 };
+        }),
+      };
+
+      const loaded = loadCustomIpc({ homePath: home, httpsRequest: vi.fn(), allWebContents: [hubWc] });
+      loaded.exports.configureLiveModelRefresh({
+        getLsPort: () => 13979,
+        getLsCsrfToken: () => 'tok',
+        markFastRefresh: vi.fn(),
+      });
+
+      loaded.exports.scheduleStartupOrchestratorRoleSync(hubWc);
+      await vi.advanceTimersByTimeAsync(2000);
+      const afterFirst = executedScripts.length;
+      expect(afterFirst).toBeGreaterThan(0);
+
+      destroyed = true;
+      await vi.advanceTimersByTimeAsync(200000);
+      // Only the first attempt ran; the ladder stopped once the Hub was gone.
+      expect(executedScripts.length).toBe(afterFirst);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('customPreload skips redundant native quota Refresh click when liveRefresh succeeded', async () => {
     const dom = new JSDOM(
       '<!doctype html><html><head></head><body><section id="settings"><h2>Models &amp; Usage</h2><button id="native-refresh">Refresh</button></section></body></html>',
@@ -361,7 +640,15 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
         };
       }
       if (channel === 'hermes:get-status') {
-        return { success: true, yamlPath: 'C:\\hermes_models.yaml', envPath: 'C:\\.env', yamlExists: true, envExists: true, models: [], warnings: [] };
+        return {
+          success: true,
+          yamlPath: 'C:\\hermes_models.yaml',
+          envPath: 'C:\\.env',
+          yamlExists: true,
+          envExists: true,
+          models: [],
+          warnings: [],
+        };
       }
       return { success: false };
     });
@@ -475,7 +762,13 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
     const fetchCatalog = () =>
       new Promise<Record<string, unknown>>((resolve, reject) => {
         const req = http.request(
-          { hostname: '127.0.0.1', port, path: '/v1internal:fetchAvailableModels', method: 'POST', headers: { 'Content-Type': 'application/json' } },
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/v1internal:fetchAvailableModels',
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+          },
           (res) => {
             const chunks: Buffer[] = [];
             res.on('data', (c) => chunks.push(Buffer.from(c)));

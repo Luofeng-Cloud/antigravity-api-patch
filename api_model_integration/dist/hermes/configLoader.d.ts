@@ -40,6 +40,14 @@ export interface HermesConfigSnapshot {
     redactedModels: RedactedHermesModel[];
     warnings: string[];
 }
+/** Diagnostic counters for verifying `loadHermesModels` cache effectiveness. */
+export declare function getHermesConfigCacheStats(): {
+    entries: number;
+    hits: number;
+    misses: number;
+};
+/** Clear cached `loadHermesModels` snapshots (all directories when omitted, or one directory). */
+export declare function invalidateHermesModelsCache(dataDirectory?: string): void;
 type ParsedThinkingLevels = {
     mode: 'inherit';
 } | {

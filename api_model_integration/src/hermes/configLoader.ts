@@ -75,9 +75,7 @@ export interface HermesConfigSnapshot {
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function asString(value: unknown): string {
@@ -127,9 +125,72 @@ function isLoopbackOrPrivateUrl(urlStr: string): boolean {
   }
 }
 
-function expandEnvPlaceholders(raw: string, dotEnv: Record<string, string>): string {
+const HERMES_CONFIG_CACHE_LIMIT = 8;
+
+interface CachedHermesConfigEntry {
+  filesSignature: string;
+  touchedProcessEnv: Map<string, string>;
+  snapshot: HermesConfigSnapshot;
+}
+
+const hermesConfigCache = new Map<string, CachedHermesConfigEntry>();
+let hermesConfigCacheHits = 0;
+let hermesConfigCacheMisses = 0;
+
+/** Diagnostic counters for verifying `loadHermesModels` cache effectiveness. */
+export function getHermesConfigCacheStats(): { entries: number; hits: number; misses: number } {
+  return {
+    entries: hermesConfigCache.size,
+    hits: hermesConfigCacheHits,
+    misses: hermesConfigCacheMisses,
+  };
+}
+
+function singleFileStatSignature(filePath: string): string {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+function computeConfigFilesSignature(resolvedDir: string): string {
+  return [
+    singleFileStatSignature(path.join(resolvedDir, 'hermes_models.yaml')),
+    singleFileStatSignature(path.join(resolvedDir, 'models.yaml')),
+    singleFileStatSignature(path.join(resolvedDir, '.env')),
+    singleFileStatSignature(path.join(resolvedDir, 'provider_models_cache.json')),
+  ].join('|');
+}
+
+function readEnvWithTracking(key: string, dotEnv: Record<string, string>, touchedEnv?: Map<string, string>): string {
+  const trimmedKey = key.trim();
+  if (trimmedKey && touchedEnv && !touchedEnv.has(trimmedKey)) {
+    touchedEnv.set(trimmedKey, (process.env[trimmedKey] || '').trim());
+  }
+  return getEnvPreferDotEnv(trimmedKey, dotEnv);
+}
+
+function matchesTouchedProcessEnv(touchedEnv: Map<string, string>): boolean {
+  for (const [key, expected] of touchedEnv) {
+    if ((process.env[key] || '').trim() !== expected) return false;
+  }
+  return true;
+}
+
+/** Clear cached `loadHermesModels` snapshots (all directories when omitted, or one directory). */
+export function invalidateHermesModelsCache(dataDirectory?: string): void {
+  if (!dataDirectory) {
+    hermesConfigCache.clear();
+    return;
+  }
+  hermesConfigCache.delete(path.resolve(dataDirectory));
+}
+
+function expandEnvPlaceholders(raw: string, dotEnv: Record<string, string>, touchedEnv?: Map<string, string>): string {
   return raw.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name: string) => {
-    return getEnvPreferDotEnv(name, dotEnv);
+    return readEnvWithTracking(name, dotEnv, touchedEnv);
   });
 }
 
@@ -158,23 +219,24 @@ function resolveCredential(
   providerId: string,
   entry: Record<string, unknown>,
   dotEnv: Record<string, string>,
+  touchedEnv?: Map<string, string>,
 ): { apiKey: string; baseUrlOverride?: string } {
   const inlineKey = asString(entry.api_key ?? entry.apiKey);
   if (hasUsableSecret(inlineKey)) {
     return { apiKey: inlineKey };
   }
   const preset = getHermesProvider(providerId);
-  const baseUrlOverride = preset?.baseUrlEnvVar ? getEnvPreferDotEnv(preset.baseUrlEnvVar, dotEnv) : '';
+  const baseUrlOverride = preset?.baseUrlEnvVar ? readEnvWithTracking(preset.baseUrlEnvVar, dotEnv, touchedEnv) : '';
   const explicitEnvKey = asString(entry.key_env ?? entry.api_key_env ?? entry.apiKeyEnv);
   if (explicitEnvKey) {
-    const val = getEnvPreferDotEnv(explicitEnvKey, dotEnv);
+    const val = readEnvWithTracking(explicitEnvKey, dotEnv, touchedEnv);
     if (hasUsableSecret(val)) {
       return { apiKey: val, ...(baseUrlOverride ? { baseUrlOverride } : {}) };
     }
   }
   if (preset) {
     for (const envVar of preset.apiKeyEnvVars) {
-      const val = getEnvPreferDotEnv(envVar, dotEnv);
+      const val = readEnvWithTracking(envVar, dotEnv, touchedEnv);
       if (hasUsableSecret(val)) {
         return { apiKey: val, ...(baseUrlOverride ? { baseUrlOverride } : {}) };
       }
@@ -242,10 +304,7 @@ function pickStringRecord(raw: unknown): Record<string, string> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
-type ParsedThinkingLevels =
-  | { mode: 'inherit' }
-  | { mode: 'off' }
-  | { mode: 'levels'; levels: ThinkingLevelKey[] };
+type ParsedThinkingLevels = { mode: 'inherit' } | { mode: 'off' } | { mode: 'levels'; levels: ThinkingLevelKey[] };
 
 const TRAILING_THINKING_SUFFIX_RE = /\s*\((low|medium|high|xhigh|max)(?:\s+thinking)?\)\s*$/i;
 
@@ -396,9 +455,7 @@ function buildCustomModels(args: BuildModelArgs): Array<{ model: CustomModel; re
     });
 
   const description =
-    asString(entryOverrides.description) ||
-    asString(providerDefaults.description) ||
-    `Hermes (${source}: ${scopeKey})`;
+    asString(entryOverrides.description) || asString(providerDefaults.description) || `Hermes (${source}: ${scopeKey})`;
 
   const timeout =
     asPositiveInt(entryOverrides.timeout ?? entryOverrides.request_timeout_seconds) ??
@@ -444,9 +501,7 @@ function buildCustomModels(args: BuildModelArgs): Array<{ model: CustomModel; re
     const baseDefault =
       providerId === 'nvidia' || normalizedUrl.toLowerCase().includes('integrate.api.nvidia.com') ? 16_384 : 32_768;
     maxOutputTokens =
-      contextWindow !== undefined
-        ? Math.min(baseDefault, Math.max(4_096, Math.floor(contextWindow / 2)))
-        : baseDefault;
+      contextWindow !== undefined ? Math.min(baseDefault, Math.max(4_096, Math.floor(contextWindow / 2))) : baseDefault;
   }
 
   const makeEntry = (opts: {
@@ -564,7 +619,8 @@ function buildCustomModels(args: BuildModelArgs): Array<{ model: CustomModel; re
   }
 
   const supportsThinking =
-    explicitSupportsThinking ?? (baseReasoningEffort !== undefined ? baseReasoningEffort !== 'none' : inferred.supportsThinking);
+    explicitSupportsThinking ??
+    (baseReasoningEffort !== undefined ? baseReasoningEffort !== 'none' : inferred.supportsThinking);
   return [
     makeEntry({
       name: uniqueName,
@@ -587,17 +643,22 @@ function expandProviderBlock(
   models: CustomModel[],
   redactedModels: RedactedHermesModel[],
   seenNames: Set<string>,
+  touchedEnv?: Map<string, string>,
 ): void {
   if (entry.enabled === false) return;
 
   const rawProvider = asString(entry.provider) || scopeKey;
   const providerId = normalizeProviderId(rawProvider) || 'custom';
   const preset = getHermesProvider(providerId);
-  const { apiKey, baseUrlOverride } = resolveCredential(providerId, entry, dotEnv);
+  const { apiKey, baseUrlOverride } = resolveCredential(providerId, entry, dotEnv, touchedEnv);
 
   const rawBaseUrl = expandEnvPlaceholders(
-    asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api) || baseUrlOverride || preset?.defaultBaseUrl || '',
+    asString(entry.base_url ?? entry.baseUrl ?? entry.url ?? entry.api) ||
+      baseUrlOverride ||
+      preset?.defaultBaseUrl ||
+      '',
     dotEnv,
+    touchedEnv,
   );
   if (!rawBaseUrl) {
     warnings.push(`[${scopeKey}] 缺少 base_url，已跳过该服务商配置。`);
@@ -633,7 +694,10 @@ function expandProviderBlock(
         const rec = asRecord(item);
         const id = asString(rec?.id ?? rec?.model ?? rec?.name);
         if (id) {
-          collected.set(id, { externalModelName: asString(rec?.model ?? rec?.external_model_name) || id, overrides: rec || {} });
+          collected.set(id, {
+            externalModelName: asString(rec?.model ?? rec?.external_model_name) || id,
+            overrides: rec || {},
+          });
         }
       }
     }
@@ -705,22 +769,68 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
   if (!process.env.VITEST && process.env.NODE_ENV !== 'test') {
     configureReasoningPolicyStorage(dataDirectory);
   }
+  const cacheKey = path.resolve(dataDirectory);
+  const filesSignature = computeConfigFilesSignature(cacheKey);
+  const cached = hermesConfigCache.get(cacheKey);
+  if (
+    cached &&
+    cached.filesSignature === filesSignature &&
+    cached.snapshot.dataDirectory === dataDirectory &&
+    matchesTouchedProcessEnv(cached.touchedProcessEnv)
+  ) {
+    hermesConfigCacheHits += 1;
+    // Refresh LRU recency so active directories stay resident.
+    hermesConfigCache.delete(cacheKey);
+    hermesConfigCache.set(cacheKey, cached);
+    return structuredClone(cached.snapshot);
+  }
+  hermesConfigCacheMisses += 1;
+
   const { yamlPath, exists: yamlExists } = resolveYamlPath(dataDirectory);
   const envPath = path.join(dataDirectory, '.env');
   const envExists = fs.existsSync(envPath);
   const warnings: string[] = [];
   const models: CustomModel[] = [];
   const redactedModels: RedactedHermesModel[] = [];
+  const touchedProcessEnv = new Map<string, string>();
+  let transientReadError = false;
+
+  const cacheAndReturn = (snapshot: HermesConfigSnapshot): HermesConfigSnapshot => {
+    if (!transientReadError) {
+      hermesConfigCache.delete(cacheKey);
+      hermesConfigCache.set(cacheKey, {
+        filesSignature,
+        touchedProcessEnv,
+        snapshot: structuredClone(snapshot),
+      });
+      while (hermesConfigCache.size > HERMES_CONFIG_CACHE_LIMIT) {
+        const oldest = hermesConfigCache.keys().next().value;
+        if (oldest === undefined) break;
+        hermesConfigCache.delete(oldest);
+      }
+    }
+    return snapshot;
+  };
 
   let dotEnv: Record<string, string> = {};
   try {
     dotEnv = loadHermesDotEnv(dataDirectory);
   } catch (error) {
+    transientReadError = true;
     warnings.push(`读取 .env 失败: ${(error as Error).message}`);
   }
 
   if (!yamlExists) {
-    return { dataDirectory, yamlPath, envPath, yamlExists, envExists, models, redactedModels, warnings };
+    return cacheAndReturn({
+      dataDirectory,
+      yamlPath,
+      envPath,
+      yamlExists,
+      envExists,
+      models,
+      redactedModels,
+      warnings,
+    });
   }
 
   let doc: Record<string, unknown>;
@@ -728,6 +838,7 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
     const rawYaml = fs.readFileSync(yamlPath, 'utf8');
     doc = parseYaml(rawYaml);
   } catch (error) {
+    transientReadError = true;
     warnings.push(`解析 ${path.basename(yamlPath)} 失败: ${(error as Error).message}`);
     return { dataDirectory, yamlPath, envPath, yamlExists, envExists, models, redactedModels, warnings };
   }
@@ -744,13 +855,19 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
       expandProviderBlock(
         dataDirectory,
         'primary',
-        { ...modelSection, provider: rawProvider, model: defaultModel, name: asString(modelSection.display_name) || 'Default' },
+        {
+          ...modelSection,
+          provider: rawProvider,
+          model: defaultModel,
+          name: asString(modelSection.display_name) || 'Default',
+        },
         'providers',
         dotEnv,
         warnings,
         models,
         redactedModels,
         seenNames,
+        touchedProcessEnv,
       );
       for (let i = beforeCount; i < redactedModels.length; i++) {
         redactedModels[i].source = 'model';
@@ -764,7 +881,18 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
     for (const [providerKey, rawEntry] of Object.entries(providersSection)) {
       const entry = asRecord(rawEntry);
       if (!entry) continue;
-      expandProviderBlock(dataDirectory, providerKey, entry, 'providers', dotEnv, warnings, models, redactedModels, seenNames);
+      expandProviderBlock(
+        dataDirectory,
+        providerKey,
+        entry,
+        'providers',
+        dotEnv,
+        warnings,
+        models,
+        redactedModels,
+        seenNames,
+        touchedProcessEnv,
+      );
     }
   }
 
@@ -774,9 +902,20 @@ export function loadHermesModels(dataDirectory: string): HermesConfigSnapshot {
       const entry = asRecord(rawEntry);
       if (!entry) return;
       const scopeKey = asString(entry.name) || `custom-${index + 1}`;
-      expandProviderBlock(dataDirectory, scopeKey, entry, 'custom_providers', dotEnv, warnings, models, redactedModels, seenNames);
+      expandProviderBlock(
+        dataDirectory,
+        scopeKey,
+        entry,
+        'custom_providers',
+        dotEnv,
+        warnings,
+        models,
+        redactedModels,
+        seenNames,
+        touchedProcessEnv,
+      );
     });
   }
 
-  return { dataDirectory, yamlPath, envPath, yamlExists, envExists, models, redactedModels, warnings };
+  return cacheAndReturn({ dataDirectory, yamlPath, envPath, yamlExists, envExists, models, redactedModels, warnings });
 }
