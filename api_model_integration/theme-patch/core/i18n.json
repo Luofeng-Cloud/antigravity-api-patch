@@ -1944,5 +1944,12 @@
   "Discard": "放弃",
   "Discard unstaged changes": "放弃未暂存的更改",
   "Uncommitted": "未提交",
-  "Staged index changes and working tree changes": "已暂存区更改与工作区更改"
+  "Staged index changes and working tree changes": "已暂存区更改与工作区更改",
+  "Checked task": "已检查任务",
+  "Checking task": "正在检查任务",
+  "Killed task": "已终止任务",
+  "Killing task": "正在终止任务",
+  "Sent input to task": "已向任务发送输入",
+  "Sending input to task": "正在向任务发送输入",
+  "Raw": "源码"
 }

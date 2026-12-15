@@ -102,7 +102,7 @@ function catalogDisplayNames(models, upstream = {}) {
     return labels;
 }
 /**
- * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0
+ * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0–2.40.1
  * (`language_server` default Mendel table). Used as the base when upstream
  * `/v1internal:listExperiments` omits an explicit `orchestrator-model-roles` override.
  */
