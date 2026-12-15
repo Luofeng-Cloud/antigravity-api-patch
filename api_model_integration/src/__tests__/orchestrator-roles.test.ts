@@ -12,6 +12,10 @@ import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import {
   DEFAULT_NATIVE_ORCHESTRATOR_ROLES,
   EXTRA_NATIVE_ORCHESTRATOR_ROLES,
+  ensureNonEmptyCatalogRoleIntersection,
+  ensureOrchestratorSelectionFlag,
+  extractEnabledCatalogRoleCandidates,
+  mergeCloudCodeCatalog,
   mergeOrchestratorModelRoles,
 } from '../proxy/modelCatalog';
 import * as modelCatalog from '../proxy/modelCatalog';
@@ -664,8 +668,9 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     const synthesized = await post(`${proxy.url}/v1internal:listExperiments`);
     expect(synthesized.status).toBe(200);
     const synthFlags = (JSON.parse(synthesized.body.toString('utf8')) as { flags: Record<string, unknown>[] }).flags;
-    expect(synthFlags).toHaveLength(2);
+    expect(synthFlags).toHaveLength(3);
     expect(synthFlags[1].name).toBe('orchestrator-model-roles');
+    expect(synthFlags[2]).toEqual({ name: 'enable-orchestrator-model-selection', boolValue: true });
     expect(JSON.parse(synthFlags[1].stringValue as string)).toEqual({
       orchestrators: [
         ...DEFAULT_NATIVE_ORCHESTRATOR_ROLES.orchestrators,
@@ -675,11 +680,15 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
       executors: [...DEFAULT_NATIVE_ORCHESTRATOR_ROLES.executors, ...EXTRA_NATIVE_ORCHESTRATOR_ROLES.executors],
     });
 
-    for (const expected of responses.slice(1)) {
-      const result = await post(`${proxy.url}/v1internal:listExperiments`);
-      expect(result.status).toBe(expected.status);
-      expect(result.body.toString('utf8')).toBe(expected.body);
-    }
+    const malformed = await post(`${proxy.url}/v1internal:listExperiments`);
+    expect(malformed.status).toBe(200);
+    const malformedFlags = (JSON.parse(malformed.body.toString('utf8')) as { flags: Record<string, unknown>[] }).flags;
+    expect(malformedFlags[0]).toEqual({ name: 'orchestrator-model-roles', stringValue: '{broken' });
+    expect(malformedFlags[1]).toEqual({ name: 'enable-orchestrator-model-selection', boolValue: true });
+
+    const forbidden = await post(`${proxy.url}/v1internal:listExperiments`);
+    expect(forbidden.status).toBe(responses[2].status);
+    expect(forbidden.body.toString('utf8')).toBe(responses[2].body);
   });
 
   it('collapses thinking-level variants to the shared base role ID the Hub matches against', async () => {
@@ -716,5 +725,185 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     const custom = roles.orchestrators.filter((id) => id.startsWith('custom-'));
     expect(custom).toHaveLength(1);
     expect(custom[0]).not.toMatch(/-(?:low|medium|high|xhigh|max)$/);
+  });
+
+  it('enables Orchestrator/Executor on non-Pro Starter Quota accounts end-to-end', async () => {
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if (req.url?.includes('/v1internal:fetchAvailableModels')) {
+          res.end(
+            JSON.stringify({
+              models: {
+                'gemini-4-hydrogen-tiered-high': {
+                  displayName: 'Gemini 4 Hydrogen (High)',
+                  model: 'MODEL_PLACEHOLDER_M530',
+                },
+                'gemini-4-neon-high': {
+                  displayName: 'Gemini 4 Neon (High)',
+                  model: 'MODEL_PLACEHOLDER_M532',
+                  disabled: true,
+                },
+              },
+              agentModelSorts: [
+                {
+                  displayName: 'Recommended',
+                  groups: [{ modelIds: ['gemini-4-hydrogen-tiered-high', 'gemini-4-neon-high'] }],
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            flags: [
+              { name: 'use-aicode-mendel', boolValue: true },
+              { name: 'enable-orchestrator-model-selection', boolValue: false },
+            ],
+          }),
+        );
+      });
+    });
+
+    const proxy = await proxyFixture(upstream, [
+      makeModel('models/exec-only', 'minimax-m3.1-flash', { nativeRoles: ['executor'] }),
+    ]);
+
+    const catRes = await post(`${proxy.url}/v1internal:fetchAvailableModels`);
+    expect(catRes.status).toBe(200);
+    const catalog = JSON.parse(catRes.body.toString('utf8')) as {
+      models: Record<string, { displayName: string; model: string }>;
+      agentModelSorts: Array<{ groups: Array<{ modelIds: string[] }> }>;
+    };
+    expect(catalog.models['gemini-pro-orchestrator']).toBeDefined();
+    expect(catalog.models['gemini-pro-orchestrator'].model).toBe('MODEL_PLACEHOLDER_M667');
+    const sortIds = catalog.agentModelSorts[0].groups[0].modelIds;
+    expect(sortIds.indexOf('gemini-pro-orchestrator')).toBeGreaterThan(
+      sortIds.indexOf('gemini-4-hydrogen-tiered-high'),
+    );
+    expect(sortIds.indexOf('gemini-pro-orchestrator')).toBeLessThan(sortIds.indexOf('custom-minimax-m3-1-flash'));
+
+    const expRes = await post(`${proxy.url}/v1internal:listExperiments`);
+    expect(expRes.status).toBe(200);
+    const exp = JSON.parse(expRes.body.toString('utf8')) as { flags: Record<string, unknown>[] };
+    expect(exp.flags).toContainEqual({ name: 'use-aicode-mendel', boolValue: false });
+    expect(exp.flags).toContainEqual({ name: 'enable-orchestrator-model-selection', boolValue: true });
+    const rolesFlag = exp.flags.find((f) => f.name === 'orchestrator-model-roles') as { stringValue: string };
+    const roles = JSON.parse(rolesFlag.stringValue) as { orchestrators: string[]; executors: string[] };
+    expect(roles.orchestrators).toContain('gemini-4-hydrogen-tiered');
+    expect(roles.executors).toContain('custom-minimax-m3-1-flash');
+  });
+
+  it('falls back to available free-tier models when none of the default role IDs are enabled', async () => {
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if (req.url?.includes('/v1internal:fetchAvailableModels')) {
+          res.end(
+            JSON.stringify({
+              models: {
+                'gemini-3-flash': { displayName: 'Gemini 3 Flash', model: 'MODEL_PLACEHOLDER_M18' },
+              },
+              agentModelSorts: [{ displayName: 'Recommended', groups: [{ modelIds: ['gemini-3-flash'] }] }],
+            }),
+          );
+          return;
+        }
+        res.end(JSON.stringify({ flags: [{ name: 'other', boolValue: true }] }));
+      });
+    });
+
+    const proxy = await proxyFixture(upstream, []);
+    await post(`${proxy.url}/v1internal:fetchAvailableModels`);
+    const expRes = await post(`${proxy.url}/v1internal:listExperiments`);
+    const exp = JSON.parse(expRes.body.toString('utf8')) as { flags: Record<string, unknown>[] };
+    const rolesFlag = exp.flags.find((f) => f.name === 'orchestrator-model-roles') as { stringValue: string };
+    const roles = JSON.parse(rolesFlag.stringValue) as { orchestrators: string[]; executors: string[] };
+    expect(roles.orchestrators).toContain('gemini-3-flash');
+    expect(roles.executors).toContain('gemini-3-flash');
+  });
+});
+
+describe('non-Pro Mendel & catalog helpers', () => {
+  it('ensureOrchestratorSelectionFlag enables false or omitted selection flags in camelCase and snake_case', () => {
+    expect(
+      ensureOrchestratorSelectionFlag({ flags: [{ name: 'enable-orchestrator-model-selection', boolValue: true }] })
+        .changed,
+    ).toBe(false);
+
+    const flippedCamel = ensureOrchestratorSelectionFlag({
+      flags: [{ name: 'enable-orchestrator-model-selection', boolValue: false }],
+    });
+    expect(flippedCamel.changed).toBe(true);
+    expect((flippedCamel.payload as { flags: unknown[] }).flags[0]).toEqual({
+      name: 'enable-orchestrator-model-selection',
+      boolValue: true,
+    });
+
+    const flippedSnake = ensureOrchestratorSelectionFlag({
+      flags: [{ name: 'enable-orchestrator-model-selection', bool_value: false }],
+    });
+    expect(flippedSnake.changed).toBe(true);
+    expect((flippedSnake.payload as { flags: unknown[] }).flags[0]).toEqual({
+      name: 'enable-orchestrator-model-selection',
+      bool_value: true,
+    });
+
+    const addedSnake = ensureOrchestratorSelectionFlag({ flags: [{ name: 'other', bool_value: true }] });
+    expect(addedSnake.changed).toBe(true);
+    expect((addedSnake.payload as { flags: unknown[] }).flags[1]).toEqual({
+      name: 'enable-orchestrator-model-selection',
+      bool_value: true,
+    });
+  });
+
+  it('mergeCloudCodeCatalog skips synthetic container on Pro catalogs and avoids placeholder collisions on non-Pro', () => {
+    const proCatalog = mergeCloudCodeCatalog(
+      {
+        models: {
+          'gemini-4-neon-high': { displayName: 'Gemini 4 Neon (High)', model: 'MODEL_PLACEHOLDER_M532' },
+          'gemini-pro-orchestrator-neon': { displayName: 'Orchestrator (Neon)', model: 'MODEL_PLACEHOLDER_M537' },
+        },
+        agentModelSorts: [{ groups: [{ modelIds: ['gemini-4-neon-high', 'gemini-pro-orchestrator-neon'] }] }],
+      },
+      [],
+      undefined,
+      { ensureOrchestratorContainer: true },
+    );
+    expect(proCatalog.models).not.toHaveProperty('gemini-pro-orchestrator');
+
+    const claimedCatalog = mergeCloudCodeCatalog(
+      {
+        models: {
+          'gemini-4-hydrogen-high': { displayName: 'Gemini 4 Hydrogen (High)', model: 'MODEL_PLACEHOLDER_M525' },
+        },
+        agentModelSorts: [{ groups: [{ modelIds: ['gemini-4-hydrogen-high'] }] }],
+      },
+      [
+        {
+          slug: 'custom-slot-667',
+          mapEntry: { displayName: 'Custom', model: 'MODEL_PLACEHOLDER_M667' },
+          listEntry: { name: 'models/custom-slot-667', displayName: 'Custom' },
+        },
+      ],
+      undefined,
+      { ensureOrchestratorContainer: true },
+    );
+    const synth = (claimedCatalog.models as Record<string, { model: string }>)['gemini-pro-orchestrator'];
+    expect(synth).toBeDefined();
+    expect(synth.model).toBe('MODEL_PLACEHOLDER_M537');
+
+    const candidates = extractEnabledCatalogRoleCandidates(claimedCatalog);
+    expect(candidates.nativeIds).toEqual(['gemini-4-hydrogen']);
+    expect(candidates.customIds).toEqual(['custom-slot-667']);
+    const fallback = ensureNonEmptyCatalogRoleIntersection(
+      { orchestrators: ['gemini-4-neon'], executors: [] },
+      candidates,
+    );
+    expect(fallback.orchestrators).toEqual(['gemini-4-neon', 'gemini-4-hydrogen']);
+    expect(fallback.executors).toEqual(['gemini-4-hydrogen']);
   });
 });

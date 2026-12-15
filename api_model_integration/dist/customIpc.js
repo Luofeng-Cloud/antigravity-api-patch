@@ -410,25 +410,44 @@ function buildRendererRefreshScript(roleIds) {
           try {
             var exps = resp && resp.experimentConfig && resp.experimentConfig.experiments;
             if (Array.isArray(exps)) {
+              var curActive = window.__agCustomOrchestratorRoles;
+              var hasActiveRoles = Boolean(
+                curActive &&
+                  ((Array.isArray(curActive.orchestrators) && curActive.orchestrators.length > 0) ||
+                    (Array.isArray(curActive.executors) && curActive.executors.length > 0)),
+              );
               var found = null;
+              var selectionFound = null;
               for (var eIdx = 0; eIdx < exps.length; eIdx++) {
-                if (exps[eIdx] && exps[eIdx].keyString === 'orchestrator-model-roles') {
-                  found = exps[eIdx];
-                  break;
+                var expEntry = exps[eIdx];
+                if (!expEntry) continue;
+                if (expEntry.keyString === 'orchestrator-model-roles') {
+                  found = expEntry;
+                } else if (expEntry.keyString === 'enable-orchestrator-model-selection') {
+                  selectionFound = expEntry;
                 }
               }
               if (found && found.payload && found.payload.case === 'string') {
+                found.disabled = false;
                 found.payload = { case: 'string', value: mergeRolesJson(found.payload.value) };
-              } else if (!found) {
-                var curActive = window.__agCustomOrchestratorRoles;
-                if (
-                  curActive &&
-                  ((Array.isArray(curActive.orchestrators) && curActive.orchestrators.length > 0) ||
-                    (Array.isArray(curActive.executors) && curActive.executors.length > 0))
-                ) {
+              } else if (!found && hasActiveRoles) {
+                exps.push({
+                  keyString: 'orchestrator-model-roles',
+                  disabled: false,
+                  payload: { case: 'string', value: mergeRolesJson('') },
+                });
+              }
+              if (hasActiveRoles) {
+                if (selectionFound) {
+                  selectionFound.disabled = false;
+                  if (!selectionFound.payload || typeof selectionFound.payload !== 'object') {
+                    selectionFound.payload = {};
+                  }
+                } else {
                   exps.push({
-                    keyString: 'orchestrator-model-roles',
-                    payload: { case: 'string', value: mergeRolesJson('') },
+                    keyString: 'enable-orchestrator-model-selection',
+                    disabled: false,
+                    payload: {},
                   });
                 }
               }

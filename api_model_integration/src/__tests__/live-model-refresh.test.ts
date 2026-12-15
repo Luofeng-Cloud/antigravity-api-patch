@@ -408,14 +408,79 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
           'gemini-4-carbon',
           'claude-opus-5-5',
           'gemini-4-hydrogen',
+          'gemini-4-hydrogen-tiered',
           'claude-sonnet-5-5',
         ],
-        executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5', 'gemini-4-carbon', 'claude-opus-5-5'],
+        executors: [
+          'gemini-4-hydrogen',
+          'gemini-4-neon',
+          'claude-sonnet-5-5',
+          'gemini-4-carbon',
+          'claude-opus-5-5',
+          'gemini-4-hydrogen-tiered',
+        ],
       });
       dom.window.close();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('renderer getMendelFlags wrapper enables disabled or missing enable-orchestrator-model-selection on account switch', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'agy-mendel-nonpro-'));
+    tempDirs.push(home);
+    const customIpc = loadCustomIpc({
+      homePath: home,
+      httpsRequest: vi.fn(),
+    });
+    const lsClient = {
+      getMendelFlags: async () => ({
+        experimentConfig: {
+          experiments: [
+            { keyString: 'enable-orchestrator-model-selection', disabled: true, payload: {} },
+            {
+              keyString: 'orchestrator-model-roles',
+              disabled: true,
+              payload: { case: 'string', value: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: [] }) },
+            },
+          ],
+        },
+      }),
+    };
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      runScripts: 'outside-only',
+    });
+    const rootEl = dom.window.document.getElementById('root') as unknown as Record<string, unknown>;
+    rootEl['__reactContainer$nonpro'] = {
+      stateNode: {
+        current: {
+          memoizedProps: { value: lsClient },
+          child: {
+            memoizedProps: { refreshModels: async () => undefined, modelOptions: [] },
+            child: null,
+            sibling: null,
+          },
+          sibling: null,
+          return: null,
+        },
+      },
+    };
+    const script = customIpc.exports.buildRendererRefreshScript({
+      orchestrators: ['gemini-4-hydrogen-tiered'],
+      executors: ['custom-mimo'],
+    });
+    const res = (await runInContext(script, dom.getInternalVMContext())) as { ok: boolean };
+    expect(res.ok).toBe(true);
+    const flags = (await lsClient.getMendelFlags()).experimentConfig.experiments;
+    const sel = flags.find((f) => f.keyString === 'enable-orchestrator-model-selection');
+    expect(sel?.disabled).toBe(false);
+    const roles = flags.find((f) => f.keyString === 'orchestrator-model-roles');
+    expect(roles?.disabled).toBe(false);
+    expect(JSON.parse(roles!.payload.value!)).toEqual({
+      orchestrators: ['gemini-4-neon', 'gemini-4-hydrogen-tiered'],
+      executors: ['custom-mimo'],
+    });
+    dom.window.close();
   });
 
   it('scheduleStartupOrchestratorRoleSync triggers Mendel pollers while gate closed, cleans up once open, then stops', async () => {

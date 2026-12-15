@@ -11,7 +11,11 @@ exports.catalogDisplayNames = catalogDisplayNames;
 exports.withBuiltInOrchestratorRoles = withBuiltInOrchestratorRoles;
 exports.collectOptedInOrchestratorRoleIds = collectOptedInOrchestratorRoleIds;
 exports.mergeOrchestratorModelRoles = mergeOrchestratorModelRoles;
+exports.ensureOrchestratorSelectionFlag = ensureOrchestratorSelectionFlag;
 exports.buildCustomGroupedModels = buildCustomGroupedModels;
+exports.isOrchestratorContainerId = isOrchestratorContainerId;
+exports.extractEnabledCatalogRoleCandidates = extractEnabledCatalogRoleCandidates;
+exports.ensureNonEmptyCatalogRoleIntersection = ensureNonEmptyCatalogRoleIntersection;
 exports.mergeCloudCodeCatalog = mergeCloudCodeCatalog;
 const node_crypto_1 = require("node:crypto");
 exports.THINKING_LEVEL_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -118,8 +122,8 @@ exports.DEFAULT_NATIVE_ORCHESTRATOR_ROLES = {
  * `gemini-4-hydrogen`).
  */
 exports.EXTRA_NATIVE_ORCHESTRATOR_ROLES = {
-    orchestrators: ['gemini-4-hydrogen', 'claude-sonnet-5-5'],
-    executors: ['gemini-4-carbon', 'claude-opus-5-5'],
+    orchestrators: ['gemini-4-hydrogen', 'gemini-4-hydrogen-tiered', 'claude-sonnet-5-5'],
+    executors: ['gemini-4-carbon', 'claude-opus-5-5', 'gemini-4-hydrogen-tiered'],
 };
 /** Combine extra built-in native role IDs with opted-in custom role IDs (deduplicated). */
 function withBuiltInOrchestratorRoles(customRoles) {
@@ -293,6 +297,52 @@ function mergeOrchestratorModelRoles(upstream, roles) {
         },
     };
 }
+/**
+ * Ensure `enable-orchestrator-model-selection` is enabled in a Cloud Code
+ * `ListExperimentsResponse` so non-Pro (`Starter Quota` / free) accounts also
+ * expose the native Orchestrator/Executor role pickers and Settings UI.
+ */
+function ensureOrchestratorSelectionFlag(upstream) {
+    if (!upstream || typeof upstream !== 'object' || Array.isArray(upstream)) {
+        return { changed: false, payload: upstream };
+    }
+    const root = upstream;
+    if (!Array.isArray(root.flags))
+        return { changed: false, payload: upstream };
+    const usesSnakeCase = root.flags.some((entry) => Boolean(entry) &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        ('string_value' in entry ||
+            'bool_value' in entry ||
+            'int_value' in entry ||
+            'float_value' in entry));
+    const idx = root.flags.findIndex((entry) => Boolean(entry) &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        entry.name === 'enable-orchestrator-model-selection');
+    if (idx >= 0) {
+        const existing = root.flags[idx];
+        if (existing.boolValue === true || existing.bool_value === true) {
+            return { changed: false, payload: upstream };
+        }
+        const boolKey = 'bool_value' in existing || (!('boolValue' in existing) && usesSnakeCase) ? 'bool_value' : 'boolValue';
+        return {
+            changed: true,
+            payload: {
+                ...root,
+                flags: root.flags.map((entry, index) => (index === idx ? { ...existing, [boolKey]: true } : entry)),
+            },
+        };
+    }
+    const boolKey = usesSnakeCase ? 'bool_value' : 'boolValue';
+    return {
+        changed: true,
+        payload: {
+            ...root,
+            flags: [...root.flags, { name: 'enable-orchestrator-model-selection', [boolKey]: true }],
+        },
+    };
+}
 /** Group multi-level `@effort` custom models into Antigravity 2.34.0+ `groupedModels` families. */
 function buildCustomGroupedModels(items) {
     const groups = new Map();
@@ -331,8 +381,240 @@ function buildCustomGroupedModels(items) {
     }
     return result;
 }
+const NATIVE_CATALOG_KEY_RE = /^(?:gemini|claude|gpt|tab_)/i;
+const PLACEHOLDER_INDEX_RE = /^MODEL_PLACEHOLDER_M(\d+)$/;
+const PREFERRED_ORCHESTRATOR_PLACEHOLDERS = [667, 537, 681];
+const FALLBACK_ORCHESTRATOR_IDS = [
+    'gemini-3-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash',
+];
+const ROLE_EFFORT_SUFFIX_RE = /-(?:none|low|medium|high|xhigh|max)$/i;
+function isOrchestratorContainerId(id) {
+    return (id === 'gemini-pro-coordinator' || id === 'gemini-pro-orchestrator' || id.startsWith('gemini-pro-orchestrator-'));
+}
+function collectUsedPlaceholderIndices(result, entries) {
+    const used = new Set();
+    for (const entry of entries) {
+        const raw = entry.mapEntry.model;
+        const match = typeof raw === 'string' ? PLACEHOLDER_INDEX_RE.exec(raw) : null;
+        if (match)
+            used.add(Number(match[1]));
+    }
+    for (const key of ['models', 'availableModels', 'available_models']) {
+        const collection = result[key];
+        if (!collection || typeof collection !== 'object' || Array.isArray(collection))
+            continue;
+        for (const item of Object.values(collection)) {
+            if (!item || typeof item !== 'object')
+                continue;
+            const raw = item.model;
+            const match = typeof raw === 'string' ? PLACEHOLDER_INDEX_RE.exec(raw) : null;
+            if (match)
+                used.add(Number(match[1]));
+        }
+    }
+    return used;
+}
+function pickUnusedOrchestratorPlaceholder(used) {
+    for (const idx of PREFERRED_ORCHESTRATOR_PLACEHOLDERS) {
+        if (!used.has(idx))
+            return `MODEL_PLACEHOLDER_M${idx}`;
+    }
+    for (let idx = 1650; idx >= 0; idx--) {
+        if (!used.has(idx))
+            return `MODEL_PLACEHOLDER_M${idx}`;
+    }
+    return undefined;
+}
+function insertIntoFirstAgentModelSort(result, modelId, customSlugs) {
+    const sorts = Array.isArray(result.agentModelSorts) ? [...result.agentModelSorts] : [];
+    for (let i = 0; i < sorts.length; i++) {
+        const sort = sorts[i];
+        if (!sort || typeof sort !== 'object' || !Array.isArray(sort.groups))
+            continue;
+        const groups = [...sort.groups];
+        for (let g = 0; g < groups.length; g++) {
+            const group = groups[g];
+            if (!group || typeof group !== 'object' || !Array.isArray(group.modelIds))
+                continue;
+            const existing = group.modelIds;
+            if (existing.includes(modelId))
+                return;
+            const customIdx = existing.findIndex((id) => customSlugs.has(id) || id.startsWith('custom-'));
+            const nextIds = [...existing];
+            nextIds.splice(customIdx >= 0 ? customIdx : nextIds.length, 0, modelId);
+            groups[g] = { ...group, modelIds: nextIds };
+            sorts[i] = { ...sort, groups };
+            result.agentModelSorts = sorts;
+            return;
+        }
+    }
+    result.agentModelSorts = [...sorts, { displayName: 'Recommended', groups: [{ modelIds: [modelId] }] }];
+}
+function ensureOrchestratorContainer(result, entries) {
+    const customSlugs = new Set(entries.map((entry) => entry.slug));
+    let mapKey;
+    let hasRealNative = false;
+    for (const key of ['models', 'availableModels', 'available_models']) {
+        const collection = result[key];
+        if (!collection || typeof collection !== 'object' || Array.isArray(collection))
+            continue;
+        if (!mapKey)
+            mapKey = key;
+        for (const id of Object.keys(collection)) {
+            if (!customSlugs.has(id) && NATIVE_CATALOG_KEY_RE.test(id)) {
+                hasRealNative = true;
+                break;
+            }
+        }
+    }
+    if (!hasRealNative || !mapKey)
+        return;
+    const modelMap = result[mapKey];
+    const enabledContainers = Object.entries(modelMap).filter(([id, val]) => {
+        if (!isOrchestratorContainerId(id))
+            return false;
+        return !val || typeof val !== 'object' || val.disabled !== true;
+    });
+    const sortIds = new Set();
+    if (Array.isArray(result.agentModelSorts)) {
+        for (const sort of result.agentModelSorts) {
+            if (!sort || typeof sort !== 'object' || !Array.isArray(sort.groups))
+                continue;
+            for (const group of sort.groups) {
+                if (!group || typeof group !== 'object' || !Array.isArray(group.modelIds))
+                    continue;
+                for (const id of group.modelIds) {
+                    if (typeof id === 'string')
+                        sortIds.add(id);
+                }
+            }
+        }
+    }
+    if (enabledContainers.some(([id]) => sortIds.has(id)))
+        return;
+    if (enabledContainers.length > 0) {
+        insertIntoFirstAgentModelSort(result, enabledContainers[0][0], customSlugs);
+        return;
+    }
+    const placeholder = pickUnusedOrchestratorPlaceholder(collectUsedPlaceholderIndices(result, entries));
+    if (!placeholder)
+        return;
+    const containerId = Object.prototype.hasOwnProperty.call(modelMap, 'gemini-pro-orchestrator')
+        ? 'gemini-pro-orchestrator-local'
+        : 'gemini-pro-orchestrator';
+    result[mapKey] = {
+        ...modelMap,
+        [containerId]: {
+            displayName: 'Orchestrator',
+            supportsImages: true,
+            supportsThinking: true,
+            recommended: true,
+            maxTokens: 1048576,
+            maxOutputTokens: 262144,
+            model: placeholder,
+            apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+            modelProvider: 'MODEL_PROVIDER_GOOGLE',
+            supportsVideo: true,
+            tagTitle: 'New',
+            tagDescription: 'Uses separate models for planning (Orchestrator) and execution (Executor).',
+            thinkingLevel: 3,
+        },
+    };
+    insertIntoFirstAgentModelSort(result, containerId, customSlugs);
+}
+/**
+ * Extract enabled, non-container base model IDs listed in a merged catalog's
+ * `agentModelSorts` (or `models` map) for role-intersection fallback on limited tiers.
+ */
+function extractEnabledCatalogRoleCandidates(catalog) {
+    const nativeIds = [];
+    const customIds = [];
+    if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog))
+        return { nativeIds, customIds };
+    const root = catalog;
+    let modelMap;
+    for (const key of ['models', 'availableModels', 'available_models']) {
+        const val = root[key];
+        if (val && typeof val === 'object' && !Array.isArray(val)) {
+            modelMap = val;
+            break;
+        }
+    }
+    if (!modelMap)
+        return { nativeIds, customIds };
+    const orderedIds = [];
+    if (Array.isArray(root.agentModelSorts)) {
+        for (const sort of root.agentModelSorts) {
+            if (!sort || typeof sort !== 'object' || !Array.isArray(sort.groups))
+                continue;
+            for (const group of sort.groups) {
+                if (!group || typeof group !== 'object' || !Array.isArray(group.modelIds))
+                    continue;
+                for (const id of group.modelIds) {
+                    if (typeof id === 'string')
+                        orderedIds.push(id);
+                }
+            }
+        }
+    }
+    const sourceIds = orderedIds.length > 0 ? orderedIds : Object.keys(modelMap);
+    const seenNative = new Set();
+    const seenCustom = new Set();
+    for (const id of sourceIds) {
+        if (isOrchestratorContainerId(id))
+            continue;
+        const entry = modelMap[id];
+        if (!entry || typeof entry !== 'object')
+            continue;
+        if (entry.disabled === true)
+            continue;
+        const baseId = id.replace(ROLE_EFFORT_SUFFIX_RE, '');
+        if (!baseId)
+            continue;
+        if (baseId.startsWith('custom-')) {
+            if (!seenCustom.has(baseId)) {
+                seenCustom.add(baseId);
+                customIds.push(baseId);
+            }
+        }
+        else if (!seenNative.has(baseId)) {
+            seenNative.add(baseId);
+            nativeIds.push(baseId);
+        }
+    }
+    return { nativeIds, customIds };
+}
+/**
+ * Ensure `orchestrators` and `executors` each have at least one enabled candidate
+ * in `candidates` so restricted free accounts never collapse the entire UI.
+ */
+function ensureNonEmptyCatalogRoleIntersection(roles, candidates) {
+    if (!candidates)
+        return roles;
+    const available = [...candidates.nativeIds, ...candidates.customIds];
+    if (available.length === 0)
+        return roles;
+    const availableSet = new Set(available);
+    const pickFallback = () => FALLBACK_ORCHESTRATOR_IDS.find((id) => availableSet.has(id)) || available[0];
+    let orchestrators = roles.orchestrators;
+    if (!orchestrators.some((id) => availableSet.has(id))) {
+        const fb = pickFallback();
+        if (fb)
+            orchestrators = [...orchestrators, fb];
+    }
+    let executors = roles.executors;
+    if (!executors.some((id) => availableSet.has(id))) {
+        const fb = pickFallback();
+        if (fb)
+            executors = [...executors, fb];
+    }
+    return { orchestrators, executors };
+}
 /** Preserve native metadata while advertising only configured custom models in every response shape. */
-function mergeCloudCodeCatalog(upstream, entries, groupedModels) {
+function mergeCloudCodeCatalog(upstream, entries, groupedModels, options) {
     const result = upstream && typeof upstream === 'object' && !Array.isArray(upstream)
         ? { ...upstream }
         : {};
@@ -357,38 +639,41 @@ function mergeCloudCodeCatalog(upstream, entries, groupedModels) {
     }
     if (!merged)
         result.models = Object.fromEntries(entries.map((entry) => [entry.slug, { ...entry.mapEntry }]));
-    if (!entries.length)
-        return result;
-    if (groupedModels && Object.keys(groupedModels).length > 0) {
-        const existingGrouped = result.groupedModels && typeof result.groupedModels === 'object' && !Array.isArray(result.groupedModels)
-            ? result.groupedModels
-            : undefined;
-        result.groupedModels = {
-            ...groupedModels,
-            ...(existingGrouped || {}),
-        };
+    if (entries.length > 0) {
+        if (groupedModels && Object.keys(groupedModels).length > 0) {
+            const existingGrouped = result.groupedModels && typeof result.groupedModels === 'object' && !Array.isArray(result.groupedModels)
+                ? result.groupedModels
+                : undefined;
+            result.groupedModels = {
+                ...groupedModels,
+                ...(existingGrouped || {}),
+            };
+        }
+        const ids = [...new Set(entries.map((entry) => entry.slug))];
+        const sorts = Array.isArray(result.agentModelSorts) ? result.agentModelSorts : [];
+        let attached = false;
+        result.agentModelSorts = sorts.map((sort) => {
+            if (!sort || typeof sort !== 'object' || !Array.isArray(sort.groups))
+                return sort;
+            return {
+                ...sort,
+                groups: sort.groups.map((group) => {
+                    if (!group || typeof group !== 'object')
+                        return group;
+                    const original = group;
+                    if (!Array.isArray(original.modelIds))
+                        return group;
+                    attached = true;
+                    return { ...original, modelIds: [...new Set([...original.modelIds, ...ids])] };
+                }),
+            };
+        });
+        if (!attached)
+            result.agentModelSorts.push({ displayName: 'Custom models', groups: [{ modelIds: ids }] });
     }
-    const ids = [...new Set(entries.map((entry) => entry.slug))];
-    const sorts = Array.isArray(result.agentModelSorts) ? result.agentModelSorts : [];
-    let attached = false;
-    result.agentModelSorts = sorts.map((sort) => {
-        if (!sort || typeof sort !== 'object' || !Array.isArray(sort.groups))
-            return sort;
-        return {
-            ...sort,
-            groups: sort.groups.map((group) => {
-                if (!group || typeof group !== 'object')
-                    return group;
-                const original = group;
-                if (!Array.isArray(original.modelIds))
-                    return group;
-                attached = true;
-                return { ...original, modelIds: [...new Set([...original.modelIds, ...ids])] };
-            }),
-        };
-    });
-    if (!attached)
-        result.agentModelSorts.push({ displayName: 'Custom models', groups: [{ modelIds: ids }] });
+    if (options?.ensureOrchestratorContainer) {
+        ensureOrchestratorContainer(result, entries);
+    }
     return result;
 }
 //# sourceMappingURL=modelCatalog.js.map

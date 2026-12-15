@@ -83,6 +83,7 @@ const DEFAULT_SHUTDOWN_GRACE_MS = 1500;
 let shutdownGraceMs = DEFAULT_SHUTDOWN_GRACE_MS;
 let cloudCodeRouting: CloudCodeRouting | undefined;
 let lastNativeCloudCodeCatalog: Record<string, unknown> | undefined;
+let lastCatalogEnabledRoleCandidates: CatalogEnabledRoleCandidates | undefined;
 let lastOrchestratorRoleLog = '';
 let warnedMissingOrchestratorRoleFlag = false;
 let localCatalogFastRefreshUntil = 0;
@@ -151,11 +152,15 @@ import {
   catalogDisplayNames,
   catalogModelSlug,
   collectOptedInOrchestratorRoleIds,
+  ensureNonEmptyCatalogRoleIntersection,
+  ensureOrchestratorSelectionFlag,
+  extractEnabledCatalogRoleCandidates,
   legacyLocalModelSlug,
   localModelSlug,
   mergeCloudCodeCatalog,
   mergeOrchestratorModelRoles,
   withBuiltInOrchestratorRoles,
+  type CatalogEnabledRoleCandidates,
   type GroupedModelSourceItem,
   type OrchestratorRoleIds,
 } from './proxy/modelCatalog';
@@ -349,7 +354,11 @@ function customCloudCodeCatalog(upstream: unknown = {}): Record<string, unknown>
         },
       };
     });
-  return mergeCloudCodeCatalog(upstream, catalogEntries, buildCustomGroupedModels(emittedMeta));
+  const merged = mergeCloudCodeCatalog(upstream, catalogEntries, buildCustomGroupedModels(emittedMeta), {
+    ensureOrchestratorContainer: true,
+  });
+  lastCatalogEnabledRoleCandidates = extractEnabledCatalogRoleCandidates(merged);
+  return merged;
 }
 
 function getAdvertisedModelCapabilities(model: CustomModel) {
@@ -625,12 +634,12 @@ function forwardCloudCodeCatalog(
  */
 function optedInOrchestratorRoleIds(): OrchestratorRoleIds {
   const models = loadCustomModels();
-  if (
-    !models.some((model) => model.enabled !== false && Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0)
-  ) {
-    return withBuiltInOrchestratorRoles({ orchestrators: [], executors: [] });
-  }
-  return withBuiltInOrchestratorRoles(collectOptedInOrchestratorRoleIds(models, modelIdentities(models)));
+  const baseRoles = !models.some(
+    (model) => model.enabled !== false && Array.isArray(model.nativeRoles) && model.nativeRoles.length > 0,
+  )
+    ? withBuiltInOrchestratorRoles({ orchestrators: [], executors: [] })
+    : withBuiltInOrchestratorRoles(collectOptedInOrchestratorRoleIds(models, modelIdentities(models)));
+  return ensureNonEmptyCatalogRoleIntersection(baseRoles, lastCatalogEnabledRoleCandidates);
 }
 
 function decodeExperimentsBody(rawBody: Buffer, encodingHeader: string | string[] | undefined): Buffer | undefined {
@@ -714,9 +723,10 @@ function forwardCloudCodeExperiments(
           if (decoded) {
             try {
               const parsed = JSON.parse(decoded.toString('utf8'));
-              const merged = mergeOrchestratorModelRoles(parsed, roleIds);
-              if (merged.changed) {
-                outBody = Buffer.from(JSON.stringify(merged.payload), 'utf8');
+              const roleMerge = mergeOrchestratorModelRoles(parsed, roleIds);
+              const selectionMerge = ensureOrchestratorSelectionFlag(roleMerge.payload);
+              if (roleMerge.changed || selectionMerge.changed) {
+                outBody = Buffer.from(JSON.stringify(selectionMerge.payload), 'utf8');
                 delete resHeaders['content-encoding'];
                 resHeaders['content-length'] = String(outBody.length);
                 const signature = `${roleIds.orchestrators.join(',')}|${roleIds.executors.join(',')}`;
@@ -2474,6 +2484,7 @@ export function stopProxy(): Promise<void> {
     anthropicStripThinkingSessions.clear();
     invalidateHermesModelsCache?.();
     lastNativeCloudCodeCatalog = undefined;
+    lastCatalogEnabledRoleCandidates = undefined;
     localCatalogFastRefreshUntil = 0;
     if (server) {
       const closingServer = server;

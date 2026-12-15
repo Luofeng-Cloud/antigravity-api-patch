@@ -72,6 +72,15 @@ export declare function mergeOrchestratorModelRoles(upstream: unknown, roles: Or
     changed: boolean;
     payload: unknown;
 };
+/**
+ * Ensure `enable-orchestrator-model-selection` is enabled in a Cloud Code
+ * `ListExperimentsResponse` so non-Pro (`Starter Quota` / free) accounts also
+ * expose the native Orchestrator/Executor role pickers and Settings UI.
+ */
+export declare function ensureOrchestratorSelectionFlag(upstream: unknown): {
+    changed: boolean;
+    payload: unknown;
+};
 export interface SupportedThinkingLevelEntry {
     thinkingSuffix: ThinkingLevelSuffix;
     thinkingDisplayName: string;
@@ -87,6 +96,29 @@ export interface GroupedModelSourceItem {
 }
 /** Group multi-level `@effort` custom models into Antigravity 2.34.0+ `groupedModels` families. */
 export declare function buildCustomGroupedModels(items: GroupedModelSourceItem[]): Record<string, GroupedModelEntry>;
+export interface MergeCloudCodeCatalogOptions {
+    /**
+     * When true and upstream returns a real native catalog without an enabled
+     * `gemini-pro-coordinator` / `gemini-pro-orchestrator*` row (e.g. non-Pro accounts),
+     * inject a lightweight `gemini-pro-orchestrator` UI container into `models` + `agentModelSorts`.
+     */
+    ensureOrchestratorContainer?: boolean;
+}
+export declare function isOrchestratorContainerId(id: string): boolean;
+export interface CatalogEnabledRoleCandidates {
+    nativeIds: string[];
+    customIds: string[];
+}
+/**
+ * Extract enabled, non-container base model IDs listed in a merged catalog's
+ * `agentModelSorts` (or `models` map) for role-intersection fallback on limited tiers.
+ */
+export declare function extractEnabledCatalogRoleCandidates(catalog: unknown): CatalogEnabledRoleCandidates;
+/**
+ * Ensure `orchestrators` and `executors` each have at least one enabled candidate
+ * in `candidates` so restricted free accounts never collapse the entire UI.
+ */
+export declare function ensureNonEmptyCatalogRoleIntersection(roles: OrchestratorRoleIds, candidates?: CatalogEnabledRoleCandidates): OrchestratorRoleIds;
 /** Preserve native metadata while advertising only configured custom models in every response shape. */
-export declare function mergeCloudCodeCatalog(upstream: unknown, entries: CatalogEntry[], groupedModels?: Record<string, GroupedModelEntry>): Record<string, unknown>;
+export declare function mergeCloudCodeCatalog(upstream: unknown, entries: CatalogEntry[], groupedModels?: Record<string, GroupedModelEntry>, options?: MergeCloudCodeCatalogOptions): Record<string, unknown>;
 //# sourceMappingURL=modelCatalog.d.ts.map
