@@ -2003,5 +2003,9 @@
   "Scrolling up in Browser": "正在浏览器中向上滚动",
   "Scrolling down in Browser": "正在浏览器中向下滚动",
   "Resizing Browser window": "正在调整浏览器窗口大小",
-  "Resized Browser window": "已调整浏览器窗口大小"
+  "Resized Browser window": "已调整浏览器窗口大小",
+  "Recents": "最近",
+  "Create workspace": "创建工作区",
+  "Telemetry is disabled for enterprise and Google Cloud plans.": "企业版和 Google Cloud 套餐已禁用遥测。",
+  "Terms and Privacy:": "条款与隐私："
 }

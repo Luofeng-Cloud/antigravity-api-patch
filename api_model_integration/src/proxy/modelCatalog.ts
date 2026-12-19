@@ -136,7 +136,13 @@ export const DEFAULT_NATIVE_ORCHESTRATOR_ROLES: OrchestratorRoleIds = {
  * `gemini-4-hydrogen`).
  */
 export const EXTRA_NATIVE_ORCHESTRATOR_ROLES: OrchestratorRoleIds = {
-  orchestrators: ['gemini-4-hydrogen', 'gemini-4-hydrogen-tiered', 'claude-sonnet-5-5'],
+  orchestrators: [
+    'gemini-4-hydrogen',
+    'gemini-4-hydrogen-tiered',
+    'claude-sonnet-5-5',
+    'gemini-helium',
+    'gemini-helium-tiered',
+  ],
   executors: ['gemini-4-carbon', 'claude-opus-5-5', 'gemini-4-hydrogen-tiered'],
 };
 

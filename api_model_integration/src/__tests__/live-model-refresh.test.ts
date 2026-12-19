@@ -410,6 +410,8 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
           'gemini-4-hydrogen',
           'gemini-4-hydrogen-tiered',
           'claude-sonnet-5-5',
+          'gemini-helium',
+          'gemini-helium-tiered',
         ],
         executors: [
           'gemini-4-hydrogen',

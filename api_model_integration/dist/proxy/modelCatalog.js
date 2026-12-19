@@ -122,7 +122,13 @@ exports.DEFAULT_NATIVE_ORCHESTRATOR_ROLES = {
  * `gemini-4-hydrogen`).
  */
 exports.EXTRA_NATIVE_ORCHESTRATOR_ROLES = {
-    orchestrators: ['gemini-4-hydrogen', 'gemini-4-hydrogen-tiered', 'claude-sonnet-5-5'],
+    orchestrators: [
+        'gemini-4-hydrogen',
+        'gemini-4-hydrogen-tiered',
+        'claude-sonnet-5-5',
+        'gemini-helium',
+        'gemini-helium-tiered',
+    ],
     executors: ['gemini-4-carbon', 'claude-opus-5-5', 'gemini-4-hydrogen-tiered'],
 };
 /** Combine extra built-in native role IDs with opted-in custom role IDs (deduplicated). */
