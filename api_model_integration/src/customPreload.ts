@@ -235,6 +235,351 @@ const MENDEL_POLLER_CAPTURE_SCRIPT = `(function () {
       restoreTimers();
       pollers.length = 0;
     };
+
+    if (typeof window.WebSocket === 'function' && !window.__agMendelWsPatched) {
+      window.__agMendelWsPatched = true;
+      var OrigWS = window.WebSocket;
+      var DEFAULT_ORCH_ROLES = {
+        orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
+        executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5']
+      };
+      var EXTRA_ORCH_ROLES = {
+        orchestrators: [
+          'gemini-4-hydrogen',
+          'gemini-4-hydrogen-tiered',
+          'claude-sonnet-5-5',
+          'gemini-helium',
+          'gemini-helium-tiered'
+        ],
+        executors: ['gemini-4-carbon', 'claude-opus-5-5', 'gemini-4-hydrogen-tiered']
+      };
+      var isLoopbackConnectWs = function (rawUrl) {
+        try {
+          var str =
+            typeof rawUrl === 'string'
+              ? rawUrl
+              : rawUrl && typeof rawUrl.href === 'string'
+                ? rawUrl.href
+                : String(rawUrl || '');
+          var UrlCtor = window.URL || (typeof URL === 'function' ? URL : null);
+          if (UrlCtor) {
+            var u = new UrlCtor(str);
+            return (
+              (u.protocol === 'ws:' || u.protocol === 'wss:') &&
+              (u.hostname === '127.0.0.1' ||
+                u.hostname === 'localhost' ||
+                u.hostname === '::1' ||
+                u.hostname === '[::1]') &&
+              u.pathname === '/connect-websocket'
+            );
+          }
+          return /^wss?:\\/\\/(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?\\/connect-websocket(?:[?#]|$)/i.test(
+            str
+          );
+        } catch (_e) {
+          return false;
+        }
+      };
+      var mergeRolesJson = function (rawStr) {
+        var parsed = null;
+        if (typeof rawStr === 'string' && rawStr.trim()) {
+          try {
+            var obj = JSON.parse(rawStr);
+            if (obj && typeof obj === 'object' && Array.isArray(obj.orchestrators) && Array.isArray(obj.executors)) {
+              parsed = obj;
+            }
+          } catch (_e) {}
+        }
+        var base = parsed || {
+          orchestrators: DEFAULT_ORCH_ROLES.orchestrators.slice(),
+          executors: DEFAULT_ORCH_ROLES.executors.slice()
+        };
+        var active = window.__agCustomOrchestratorRoles;
+        var hasActive = Boolean(
+          active && Array.isArray(active.orchestrators) && Array.isArray(active.executors)
+        );
+        var mergeList = function (existing, extras, customs) {
+          var out = [];
+          var seen = Object.create(null);
+          var append = function (list, skipCustomPrefix) {
+            if (!Array.isArray(list)) return;
+            for (var i = 0; i < list.length; i++) {
+              var id = list[i];
+              if (typeof id !== 'string' || !id) continue;
+              if (skipCustomPrefix && id.indexOf('custom-') === 0) continue;
+              if (!seen[id]) {
+                seen[id] = true;
+                out.push(id);
+              }
+            }
+          };
+          append(existing, hasActive);
+          append(extras, false);
+          if (hasActive) append(customs, false);
+          return out;
+        };
+        var nextObj = {};
+        for (var k in base) {
+          if (Object.prototype.hasOwnProperty.call(base, k)) nextObj[k] = base[k];
+        }
+        nextObj.orchestrators = mergeList(
+          base.orchestrators,
+          EXTRA_ORCH_ROLES.orchestrators,
+          hasActive ? active.orchestrators : null
+        );
+        nextObj.executors = mergeList(
+          base.executors,
+          EXTRA_ORCH_ROLES.executors,
+          hasActive ? active.executors : null
+        );
+        return JSON.stringify(nextObj);
+      };
+      var patchMendelPayload = function (payloadObj) {
+        if (!payloadObj || typeof payloadObj !== 'object' || Array.isArray(payloadObj)) return payloadObj;
+        var cfgKey =
+          payloadObj.experiment_config && !payloadObj.experimentConfig ? 'experiment_config' : 'experimentConfig';
+        if (
+          !payloadObj[cfgKey] ||
+          typeof payloadObj[cfgKey] !== 'object' ||
+          Array.isArray(payloadObj[cfgKey])
+        ) {
+          payloadObj[cfgKey] = {};
+        }
+        var cfg = payloadObj[cfgKey];
+        if (!Array.isArray(cfg.experiments)) {
+          cfg.experiments = [];
+        }
+        var exps = cfg.experiments;
+        var keyField = exps.some(function (e) {
+          return e && typeof e === 'object' && 'key_string' in e && !('keyString' in e);
+        })
+          ? 'key_string'
+          : 'keyString';
+        var selEntry = null;
+        var rolesEntry = null;
+        for (var i = 0; i < exps.length; i++) {
+          var entry = exps[i];
+          if (!entry || typeof entry !== 'object') continue;
+          var name = typeof entry.keyString === 'string' ? entry.keyString : entry.key_string;
+          if (name === 'enable-orchestrator-model-selection') {
+            selEntry = entry;
+          } else if (name === 'orchestrator-model-roles') {
+            rolesEntry = entry;
+          }
+        }
+        if (selEntry) {
+          selEntry.disabled = false;
+        } else {
+          var selNew = { disabled: false };
+          selNew[keyField] = 'enable-orchestrator-model-selection';
+          exps.push(selNew);
+        }
+        var mergedRoles = mergeRolesJson(
+          rolesEntry && typeof rolesEntry.string === 'string' ? rolesEntry.string : ''
+        );
+        if (rolesEntry) {
+          rolesEntry.disabled = false;
+          rolesEntry.string = mergedRoles;
+        } else {
+          var rolesNew = { disabled: false, string: mergedRoles };
+          rolesNew[keyField] = 'orchestrator-model-roles';
+          exps.push(rolesNew);
+        }
+        return payloadObj;
+      };
+      var makeSyntheticMessageEvent = function (origEv, nextData) {
+        var MsgEvt = window.MessageEvent || (typeof MessageEvent === 'function' ? MessageEvent : null);
+        if (MsgEvt) {
+          try {
+            return new MsgEvt('message', {
+              data: nextData,
+              origin: (origEv && origEv.origin) || '',
+              lastEventId: (origEv && origEv.lastEventId) || ''
+            });
+          } catch (_e) {}
+        }
+        return {
+          type: 'message',
+          data: nextData,
+          origin: (origEv && origEv.origin) || '',
+          lastEventId: (origEv && origEv.lastEventId) || '',
+          target: origEv && origEv.target,
+          currentTarget: origEv && origEv.currentTarget
+        };
+      };
+      var attachMendelWsInterceptor = function (ws) {
+        var origSend = typeof ws.send === 'function' ? ws.send : null;
+        if (!origSend) return;
+        var pending = new Map();
+        var eventResults = typeof WeakMap === 'function' ? new WeakMap() : null;
+        if (typeof ws.addEventListener === 'function') {
+          try {
+            ws.addEventListener('close', function () {
+              pending.clear();
+            });
+          } catch (_e) {}
+        }
+        ws.send = function (data) {
+          try {
+            if (typeof data === 'string' && data.indexOf('GetMendelFlags') !== -1) {
+              var frame = JSON.parse(data);
+              if (
+                frame &&
+                frame.type === 'start' &&
+                typeof frame.streamId === 'string' &&
+                typeof frame.procedure === 'string' &&
+                /(?:\\/|\\.)LanguageServerService\\/GetMendelFlags$/.test(frame.procedure)
+              ) {
+                pending.set(frame.streamId, { seenData: false });
+              }
+            }
+          } catch (_e) {}
+          return origSend.apply(this, arguments);
+        };
+        var resolveEvents = function (ev) {
+          if (!ev || typeof ev.data !== 'string') return null;
+          if (eventResults && typeof ev === 'object' && eventResults.has(ev)) {
+            return eventResults.get(ev);
+          }
+          if (pending.size === 0) return null;
+          var out = null;
+          try {
+            var msg = JSON.parse(ev.data);
+            if (msg && typeof msg.streamId === 'string' && pending.has(msg.streamId)) {
+              var state = pending.get(msg.streamId);
+              if (msg.type === 'data') {
+                state.seenData = true;
+                if (!msg.payload || typeof msg.payload !== 'object' || Array.isArray(msg.payload)) {
+                  msg.payload = {};
+                }
+                patchMendelPayload(msg.payload);
+                out = [makeSyntheticMessageEvent(ev, JSON.stringify(msg))];
+              } else if (msg.type === 'end') {
+                pending.delete(msg.streamId);
+                if (
+                  !state.seenData &&
+                  !msg.error &&
+                  !(typeof msg.statusCode === 'number' && msg.statusCode >= 400)
+                ) {
+                  var synthPayload = {};
+                  patchMendelPayload(synthPayload);
+                  var synthFrame = { streamId: msg.streamId, type: 'data', payload: synthPayload };
+                  out = [makeSyntheticMessageEvent(ev, JSON.stringify(synthFrame)), ev];
+                }
+              }
+            }
+          } catch (_e) {
+            out = null;
+          }
+          if (eventResults && typeof ev === 'object') {
+            eventResults.set(ev, out);
+          }
+          return out;
+        };
+        var wrapMessageHandler = function (fn) {
+          return function (ev) {
+            var events =
+              pending.size > 0 || (eventResults && ev && typeof ev === 'object' && eventResults.has(ev))
+                ? resolveEvents(ev)
+                : null;
+            if (!events) return fn.call(this, ev);
+            for (var i = 0; i < events.length; i++) {
+              fn.call(this, events[i]);
+            }
+          };
+        };
+        var protoDesc = null;
+        var proto = typeof Object.getPrototypeOf === 'function' ? Object.getPrototypeOf(ws) : null;
+        while (proto && !protoDesc) {
+          protoDesc = Object.getOwnPropertyDescriptor(proto, 'onmessage') || null;
+          proto = Object.getPrototypeOf(proto);
+        }
+        if (protoDesc && typeof protoDesc.set === 'function') {
+          var userOnMessage = null;
+          Object.defineProperty(ws, 'onmessage', {
+            configurable: true,
+            enumerable: true,
+            get: function () {
+              return userOnMessage;
+            },
+            set: function (fn) {
+              userOnMessage = typeof fn === 'function' ? fn : null;
+              protoDesc.set.call(ws, userOnMessage ? wrapMessageHandler(userOnMessage) : null);
+            }
+          });
+        } else {
+          var wrappedOnMessage = null;
+          Object.defineProperty(ws, 'onmessage', {
+            configurable: true,
+            enumerable: true,
+            get: function () {
+              return wrappedOnMessage;
+            },
+            set: function (fn) {
+              wrappedOnMessage = typeof fn === 'function' ? wrapMessageHandler(fn) : null;
+            }
+          });
+        }
+        if (typeof ws.addEventListener === 'function' && typeof ws.removeEventListener === 'function') {
+          var origAdd = ws.addEventListener;
+          var origRemove = ws.removeEventListener;
+          var listenerMap = typeof WeakMap === 'function' ? new WeakMap() : null;
+          var wrapEventListener = function (listener) {
+            if (typeof listener === 'function') return wrapMessageHandler(listener);
+            if (listener && typeof listener === 'object' && typeof listener.handleEvent === 'function') {
+              return wrapMessageHandler(function (ev) {
+                return listener.handleEvent(ev);
+              });
+            }
+            return listener;
+          };
+          ws.addEventListener = function (type, listener) {
+            if (
+              type === 'message' &&
+              listener &&
+              (typeof listener === 'function' ||
+                (typeof listener === 'object' && typeof listener.handleEvent === 'function'))
+            ) {
+              var wrapped = listenerMap && listenerMap.get(listener);
+              if (!wrapped) {
+                wrapped = wrapEventListener(listener);
+                if (listenerMap) listenerMap.set(listener, wrapped);
+              }
+              var args = Array.prototype.slice.call(arguments);
+              args[1] = wrapped;
+              return origAdd.apply(this, args);
+            }
+            return origAdd.apply(this, arguments);
+          };
+          ws.removeEventListener = function (type, listener) {
+            if (type === 'message' && listener && listenerMap && listenerMap.has(listener)) {
+              var args = Array.prototype.slice.call(arguments);
+              args[1] = listenerMap.get(listener);
+              return origRemove.apply(this, args);
+            }
+            return origRemove.apply(this, arguments);
+          };
+        }
+      };
+      var WrappedWS = function WebSocket(url, protocols) {
+        var ws = arguments.length > 1 ? new OrigWS(url, protocols) : new OrigWS(url);
+        if (isLoopbackConnectWs(url)) {
+          attachMendelWsInterceptor(ws);
+        }
+        return ws;
+      };
+      WrappedWS.prototype = OrigWS.prototype;
+      try {
+        WrappedWS.CONNECTING = OrigWS.CONNECTING;
+        WrappedWS.OPEN = OrigWS.OPEN;
+        WrappedWS.CLOSING = OrigWS.CLOSING;
+        WrappedWS.CLOSED = OrigWS.CLOSED;
+        if (typeof Object.setPrototypeOf === 'function') {
+          Object.setPrototypeOf(WrappedWS, OrigWS);
+        }
+      } catch (_e) {}
+      window.WebSocket = WrappedWS;
+    }
   } catch (_e) {}
 })();`;
 
@@ -2162,7 +2507,7 @@ window.addEventListener('DOMContentLoaded', () => {
         .map((entry) => entry?.displayName)
         .filter((label): label is string => typeof label === 'string'),
     );
-    let changed = false;
+    let modelsChanged = false;
     const groupedCandidates: { name: string; slug: string; displayName: string }[] = [];
     for (const model of customModels) {
       if (model.nativePickerAvailable === false) continue;
@@ -2211,7 +2556,7 @@ window.addEventListener('DOMContentLoaded', () => {
         ...(authoritative && model.nativeModelExperiments ? { modelExperiments: model.nativeModelExperiments } : {}),
       };
       groupedCandidates.push({ name: model.name, slug, displayName });
-      changed = true;
+      modelsChanged = true;
     }
     const levelOrder = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
     const levelLabels: Record<string, string> = {
@@ -2255,15 +2600,45 @@ window.addEventListener('DOMContentLoaded', () => {
         supportedThinkingLevels: levelOrder
           .filter((lvl) => grp.levels.has(lvl))
           .map((lvl) => ({ thinkingSuffix: lvl, thinkingDisplayName: levelLabels[lvl] })),
+        ...(grp.levels.has('high') ? { defaultThinkingSuffix: 'high' } : {}),
       };
       groupedChanged = true;
     }
+    for (const [groupKey, rawEntry] of Object.entries(nextGrouped)) {
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+      const entry = rawEntry as Record<string, unknown>;
+      const levels = Array.isArray(entry.supportedThinkingLevels)
+        ? entry.supportedThinkingLevels
+        : Array.isArray(entry.supported_thinking_levels)
+          ? entry.supported_thinking_levels
+          : undefined;
+      if (!Array.isArray(levels)) continue;
+      const supportsHigh = levels.some((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const levelObj = item as Record<string, unknown>;
+        const rawSuffix =
+          typeof levelObj.thinkingSuffix === 'string'
+            ? levelObj.thinkingSuffix
+            : typeof levelObj.thinking_suffix === 'string'
+              ? levelObj.thinking_suffix
+              : '';
+        return rawSuffix.trim().toLowerCase() === 'high';
+      });
+      if (!supportsHigh) continue;
+      const suffixKey =
+        'supported_thinking_levels' in entry && !('supportedThinkingLevels' in entry)
+          ? 'default_thinking_suffix'
+          : 'defaultThinkingSuffix';
+      if (entry[suffixKey] !== 'high') {
+        nextGrouped[groupKey] = { ...entry, [suffixKey]: 'high' };
+        groupedChanged = true;
+      }
+    }
     if (groupedChanged) {
       parsed.groupedModels = nextGrouped;
-      changed = true;
     }
-    if (changed) parsed[key] = modelsObj;
-    return changed;
+    if (modelsChanged) parsed[key] = modelsObj;
+    return modelsChanged || groupedChanged;
   }
 
   async function getCustomModelsForInjection(): Promise<HermesModelSummary[]> {
@@ -2312,20 +2687,18 @@ window.addEventListener('DOMContentLoaded', () => {
           (this.responseType === '' || this.responseType === 'text') &&
           isJsonResponse(this.getResponseHeader('content-type'))
         ) {
-          const customModels = customModelsCache.models;
-          if (customModels && customModels.length > 0) {
-            try {
-              const responseText = this.responseText;
-              if (responseText && responseText.length > 10) {
-                const parsed = JSON.parse(responseText) as Record<string, unknown>;
-                if (injectMissingCustomModels(parsed, customModels)) {
-                  Object.defineProperty(this, 'responseText', { value: JSON.stringify(parsed), writable: true });
-                  Object.defineProperty(this, 'response', { value: JSON.stringify(parsed), writable: true });
-                }
+          const customModels = customModelsCache.models || [];
+          try {
+            const responseText = this.responseText;
+            if (responseText && responseText.length > 10) {
+              const parsed = JSON.parse(responseText) as Record<string, unknown>;
+              if (injectMissingCustomModels(parsed, customModels)) {
+                Object.defineProperty(this, 'responseText', { value: JSON.stringify(parsed), writable: true });
+                Object.defineProperty(this, 'response', { value: JSON.stringify(parsed), writable: true });
               }
-            } catch {
-              /* ignore parse errors */
             }
+          } catch {
+            /* ignore parse errors */
           }
         }
         if (origOnReady) origOnReady.call(this, ev);
@@ -2347,23 +2720,21 @@ window.addEventListener('DOMContentLoaded', () => {
       if (!isJsonResponse(response.headers.get('content-type'))) {
         return response;
       }
-      const customModels = await getCustomModelsForInjection();
-      if (customModels && customModels.length > 0) {
-        try {
-          const cloned = response.clone();
-          const text = await cloned.text();
-          if (text && text.length > 10) {
-            const parsed = JSON.parse(text) as Record<string, unknown>;
-            if (!injectMissingCustomModels(parsed, customModels)) return response;
-            return new Response(JSON.stringify(parsed), {
-              status: response.status,
-              statusText: response.statusText,
-              headers: response.headers,
-            });
-          }
-        } catch {
-          /* ignore parse errors */
+      const customModels = (await getCustomModelsForInjection()) || [];
+      try {
+        const cloned = response.clone();
+        const text = await cloned.text();
+        if (text && text.length > 10) {
+          const parsed = JSON.parse(text) as Record<string, unknown>;
+          if (!injectMissingCustomModels(parsed, customModels)) return response;
+          return new Response(JSON.stringify(parsed), {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          });
         }
+      } catch {
+        /* ignore parse errors */
       }
     }
     return response;

@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.EXTRA_NATIVE_ORCHESTRATOR_ROLES = exports.DEFAULT_NATIVE_ORCHESTRATOR_ROLES = exports.THINKING_LEVEL_ORDER = void 0;
+exports.DEFAULT_GROUPED_THINKING_SUFFIX = exports.EXTRA_NATIVE_ORCHESTRATOR_ROLES = exports.DEFAULT_NATIVE_ORCHESTRATOR_ROLES = exports.THINKING_LEVEL_ORDER = void 0;
 exports.parseThinkingVariantName = parseThinkingVariantName;
 exports.legacyModelSlug = legacyModelSlug;
 exports.legacyLocalModelSlug = legacyLocalModelSlug;
@@ -12,6 +12,7 @@ exports.withBuiltInOrchestratorRoles = withBuiltInOrchestratorRoles;
 exports.collectOptedInOrchestratorRoleIds = collectOptedInOrchestratorRoleIds;
 exports.mergeOrchestratorModelRoles = mergeOrchestratorModelRoles;
 exports.ensureOrchestratorSelectionFlag = ensureOrchestratorSelectionFlag;
+exports.applyDefaultThinkingSuffix = applyDefaultThinkingSuffix;
 exports.buildCustomGroupedModels = buildCustomGroupedModels;
 exports.isOrchestratorContainerId = isOrchestratorContainerId;
 exports.extractEnabledCatalogRoleCandidates = extractEnabledCatalogRoleCandidates;
@@ -349,6 +350,55 @@ function ensureOrchestratorSelectionFlag(upstream) {
         },
     };
 }
+exports.DEFAULT_GROUPED_THINKING_SUFFIX = 'high';
+function resolveGroupedSuffixField(entry, preferred) {
+    const levels = Array.isArray(entry.supportedThinkingLevels)
+        ? entry.supportedThinkingLevels
+        : Array.isArray(entry.supported_thinking_levels)
+            ? entry.supported_thinking_levels
+            : undefined;
+    const supported = Array.isArray(levels)
+        ? levels.some((item) => {
+            if (!item || typeof item !== 'object')
+                return false;
+            const levelObj = item;
+            const rawSuffix = typeof levelObj.thinkingSuffix === 'string'
+                ? levelObj.thinkingSuffix
+                : typeof levelObj.thinking_suffix === 'string'
+                    ? levelObj.thinking_suffix
+                    : '';
+            return rawSuffix.trim().toLowerCase() === preferred;
+        })
+        : false;
+    const key = 'supported_thinking_levels' in entry && !('supportedThinkingLevels' in entry)
+        ? 'default_thinking_suffix'
+        : 'defaultThinkingSuffix';
+    return { key, supported };
+}
+/**
+ * Populate `defaultThinkingSuffix` (or `default_thinking_suffix`) on grouped model entries
+ * that support the preferred effort level, leaving families without that level untouched.
+ */
+function applyDefaultThinkingSuffix(groupedModels, preferred = exports.DEFAULT_GROUPED_THINKING_SUFFIX) {
+    const out = {};
+    for (const [groupKey, rawEntry] of Object.entries(groupedModels)) {
+        if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+            out[groupKey] = rawEntry;
+            continue;
+        }
+        const entry = rawEntry;
+        const { key, supported } = resolveGroupedSuffixField(entry, preferred);
+        if (!supported) {
+            out[groupKey] = rawEntry;
+            continue;
+        }
+        out[groupKey] = {
+            ...entry,
+            [key]: preferred,
+        };
+    }
+    return out;
+}
 /** Group multi-level `@effort` custom models into Antigravity 2.34.0+ `groupedModels` families. */
 function buildCustomGroupedModels(items) {
     const groups = new Map();
@@ -383,6 +433,9 @@ function buildCustomGroupedModels(items) {
                 thinkingSuffix: lvl,
                 thinkingDisplayName: THINKING_DISPLAY_NAMES[lvl],
             })),
+            ...(group.levels.has(exports.DEFAULT_GROUPED_THINKING_SUFFIX)
+                ? { defaultThinkingSuffix: exports.DEFAULT_GROUPED_THINKING_SUFFIX }
+                : {}),
         };
     }
     return result;
@@ -645,16 +698,17 @@ function mergeCloudCodeCatalog(upstream, entries, groupedModels, options) {
     }
     if (!merged)
         result.models = Object.fromEntries(entries.map((entry) => [entry.slug, { ...entry.mapEntry }]));
+    const existingGrouped = result.groupedModels && typeof result.groupedModels === 'object' && !Array.isArray(result.groupedModels)
+        ? result.groupedModels
+        : undefined;
+    const customGrouped = entries.length > 0 && groupedModels && Object.keys(groupedModels).length > 0 ? groupedModels : undefined;
+    if (existingGrouped || customGrouped) {
+        result.groupedModels = applyDefaultThinkingSuffix({
+            ...(customGrouped || {}),
+            ...(existingGrouped || {}),
+        });
+    }
     if (entries.length > 0) {
-        if (groupedModels && Object.keys(groupedModels).length > 0) {
-            const existingGrouped = result.groupedModels && typeof result.groupedModels === 'object' && !Array.isArray(result.groupedModels)
-                ? result.groupedModels
-                : undefined;
-            result.groupedModels = {
-                ...groupedModels,
-                ...(existingGrouped || {}),
-            };
-        }
         const ids = [...new Set(entries.map((entry) => entry.slug))];
         const sorts = Array.isArray(result.agentModelSorts) ? result.agentModelSorts : [];
         let attached = false;

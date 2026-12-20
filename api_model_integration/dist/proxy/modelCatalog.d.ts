@@ -81,6 +81,7 @@ export declare function ensureOrchestratorSelectionFlag(upstream: unknown): {
     changed: boolean;
     payload: unknown;
 };
+export declare const DEFAULT_GROUPED_THINKING_SUFFIX: ThinkingLevelSuffix;
 export interface SupportedThinkingLevelEntry {
     thinkingSuffix: ThinkingLevelSuffix;
     thinkingDisplayName: string;
@@ -88,7 +89,13 @@ export interface SupportedThinkingLevelEntry {
 export interface GroupedModelEntry {
     displayName: string;
     supportedThinkingLevels: SupportedThinkingLevelEntry[];
+    defaultThinkingSuffix?: ThinkingLevelSuffix;
 }
+/**
+ * Populate `defaultThinkingSuffix` (or `default_thinking_suffix`) on grouped model entries
+ * that support the preferred effort level, leaving families without that level untouched.
+ */
+export declare function applyDefaultThinkingSuffix(groupedModels: Record<string, unknown>, preferred?: ThinkingLevelSuffix): Record<string, unknown>;
 export interface GroupedModelSourceItem {
     name: string;
     slug: string;

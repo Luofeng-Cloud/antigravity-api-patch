@@ -179,8 +179,11 @@ describe('custom model vision capability advertisement', () => {
   );
   it('keeps real context limits in the provider-facing model listing with native compatibility enabled', () => {
     const response = requestModels('/v1beta/models', { models: [] }, undefined, {
-      provider: 'ollama', externalModelName: 'qwen3.8:27b', contextWindow: 85000,
-      maxOutputTokens: 8192, compactionThresholdPercent: 80,
+      provider: 'ollama',
+      externalModelName: 'qwen3.8:27b',
+      contextWindow: 85000,
+      maxOutputTokens: 8192,
+      compactionThresholdPercent: 80,
     });
     expect(response.models).toHaveLength(3);
     for (const entry of response.models) {
@@ -222,9 +225,7 @@ describe('IDE Cloud Code catalog and picker groups', () => {
           .map((model) => model.name.replace(/^models\//, ''))
       : Object.keys(collection || {}).filter((id) => id.startsWith('custom-'));
   }
-  function sortedIds(response: {
-    agentModelSorts: Array<{ groups?: Array<{ modelIds?: string[] }> }>;
-  }): string[] {
+  function sortedIds(response: { agentModelSorts: Array<{ groups?: Array<{ modelIds?: string[] }> }> }): string[] {
     return response.agentModelSorts.flatMap((sort) => (sort.groups || []).flatMap((group) => group.modelIds || []));
   }
   it.each([
@@ -280,18 +281,24 @@ describe('IDE Cloud Code catalog and picker groups', () => {
   });
 
   it.each(['models', 'availableModels', 'available_models'])(
-    'adds the bounded native compatibility floor with a checkpoint policy based on real limits in %s', (key) => {
+    'adds the bounded native compatibility floor with a checkpoint policy based on real limits in %s',
+    (key) => {
       const native = { displayName: 'Native', maxTokens: 128000 };
       const response = requestModels('/v1internal:fetchAvailableModels', { [key]: { native } }, undefined, {
-        provider: 'ollama', externalModelName: 'qwen3.8:27b', contextWindow: 85000,
-        maxOutputTokens: 8192, compactionThresholdPercent: 80,
+        provider: 'ollama',
+        externalModelName: 'qwen3.8:27b',
+        contextWindow: 85000,
+        maxOutputTokens: 8192,
+        compactionThresholdPercent: 80,
       });
       expect(response[key].native).toEqual(native);
       for (const id of customIds(response)) {
         const entry = response[key][id];
         expect(entry).toMatchObject({ maxTokens: 90000, maxOutputTokens: 8192 });
-        expect(JSON.parse(entry.modelExperiments.experiments.CASCADE_USE_EXPERIMENT_CHECKPOINTER.stringValue))
-          .toEqual({ tokenThreshold: 68000, maxTokenLimit: 75784 });
+        expect(JSON.parse(entry.modelExperiments.experiments.CASCADE_USE_EXPERIMENT_CHECKPOINTER.stringValue)).toEqual({
+          tokenThreshold: 68000,
+          maxTokenLimit: 75784,
+        });
       }
     },
   );
@@ -457,9 +464,7 @@ describe('model capability detection', () => {
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       seenModels.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       res.setHeader('Content-Type', 'application/json');
-      res.end(
-        JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }] }),
-      );
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }] }));
     });
     await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
     let proxy: http.Server | undefined;
@@ -513,10 +518,17 @@ describe('model capability detection', () => {
           },
         },
       );
-      expect(response.groupedModels['gemini-4-neon']).toEqual(nativeGroup);
+      expect(response.groupedModels['gemini-4-neon']).toEqual({
+        ...nativeGroup,
+        defaultThinkingSuffix: 'high',
+      });
       const customGroups = Object.entries(response.groupedModels).filter(([key]) => key !== 'gemini-4-neon') as [
         string,
-        { displayName: string; supportedThinkingLevels: { thinkingSuffix: string; thinkingDisplayName: string }[] },
+        {
+          displayName: string;
+          supportedThinkingLevels: { thinkingSuffix: string; thinkingDisplayName: string }[];
+          defaultThinkingSuffix?: string;
+        },
       ][];
       expect(customGroups).toHaveLength(1);
       const [groupKey, groupEntry] = customGroups[0];
@@ -529,6 +541,7 @@ describe('model capability detection', () => {
           { thinkingSuffix: 'xhigh', thinkingDisplayName: 'Extra High' },
           { thinkingSuffix: 'max', thinkingDisplayName: 'Max' },
         ],
+        defaultThinkingSuffix: 'high',
       });
       const sortIds = response.agentModelSorts[0].groups[0].modelIds as string[];
       for (const lvl of groupEntry.supportedThinkingLevels) {

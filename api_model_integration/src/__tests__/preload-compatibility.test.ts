@@ -402,7 +402,10 @@ describe('preload model-response compatibility', () => {
       ],
     );
     const result = await (await fixture.window.fetch(modelsUrl)).json();
-    expect(result.groupedModels['gemini-4-neon']).toEqual(nativeGroup);
+    expect(result.groupedModels['gemini-4-neon']).toEqual({
+      ...nativeGroup,
+      defaultThinkingSuffix: 'high',
+    });
     expect(result.groupedModels['custom-mimo-v2-6-pro-abc123def456']).toEqual({
       displayName: 'mimo-v2.6-pro (MiMo)',
       supportedThinkingLevels: [
@@ -410,6 +413,67 @@ describe('preload model-response compatibility', () => {
         { thinkingSuffix: 'xhigh', thinkingDisplayName: 'Extra High' },
       ],
     });
+  });
+
+  it('sets defaultThinkingSuffix=high on custom and native groupedModels when high is supported, even with no custom models', async () => {
+    const withHighCustom = createFixture(
+      new Response(JSON.stringify({ models: {} }), { headers: { 'content-type': 'application/json' } }),
+      [
+        {
+          ...customModel,
+          name: 'models/hermes/xiaomi/mimo-v2.6-pro@medium',
+          displayName: 'mimo-v2.6-pro (MiMo) (Medium)',
+          nativeCatalogId: 'custom-mimo-v2-6-pro-abc123def456-medium',
+          nativeModelId: 'MODEL_PLACEHOLDER_M640',
+          nativePickerAvailable: true,
+        },
+        {
+          ...customModel,
+          name: 'models/hermes/xiaomi/mimo-v2.6-pro@high',
+          displayName: 'mimo-v2.6-pro (MiMo) (High)',
+          nativeCatalogId: 'custom-mimo-v2-6-pro-abc123def456-high',
+          nativeModelId: 'MODEL_PLACEHOLDER_M641',
+          nativePickerAvailable: true,
+        },
+      ],
+    );
+    const customResult = await (await withHighCustom.window.fetch(modelsUrl)).json();
+    expect(customResult.groupedModels['custom-mimo-v2-6-pro-abc123def456']?.defaultThinkingSuffix).toBe('high');
+
+    const nativeOnly = createFixture(
+      new Response(
+        JSON.stringify({
+          models: { 'gemini-4-neon-high': { displayName: 'Gemini 4 Neon (High)', model: 'NATIVE' } },
+          groupedModels: {
+            'gemini-4-neon': {
+              displayName: 'Gemini 4 Neon',
+              supportedThinkingLevels: [
+                { thinkingSuffix: 'medium', thinkingDisplayName: 'Medium' },
+                { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
+              ],
+            },
+            'no-high-family': {
+              displayName: 'No High',
+              supportedThinkingLevels: [
+                { thinkingSuffix: 'low', thinkingDisplayName: 'Low' },
+                { thinkingSuffix: 'medium', thinkingDisplayName: 'Medium' },
+              ],
+            },
+          },
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      ),
+      [],
+    );
+    const nativeResult = await (await nativeOnly.window.fetch(modelsUrl)).json();
+    expect(nativeResult.groupedModels['gemini-4-neon']?.defaultThinkingSuffix).toBe('high');
+    expect(nativeResult.groupedModels['no-high-family']?.defaultThinkingSuffix).toBeUndefined();
+
+    const plainOriginal = new Response(JSON.stringify({ models: { existing: { displayName: 'Existing' } } }), {
+      headers: { 'content-type': 'application/json' },
+    });
+    const passthrough = createFixture(plainOriginal, []);
+    expect(await passthrough.window.fetch(modelsUrl)).toBe(plainOriginal);
   });
 
   it.each(['http://localhost:54321/', 'https://127.0.0.1:11783/c/demo'])(
@@ -544,5 +608,382 @@ describe('preload model-response compatibility', () => {
     expect(worldB.mainWindow.setInterval).toBe(worldB.origSetInterval);
     expect(worldB.mainWindow.clearInterval).toBe(worldB.origClearInterval);
     expect(worldB.mainWindow.__agMendelPollers).toEqual([]);
+  });
+
+  it('intercepts loopback /connect-websocket GetMendelFlags responses for immediate orchestrator visibility without touching unrelated sockets', () => {
+    const executeJavaScript = vi.fn().mockResolvedValue(undefined);
+    createFixture(new Response(), [customModel], { href: 'http://127.0.0.1:54321/', executeJavaScript });
+    const captureScript = executeJavaScript.mock.calls[0][0] as string;
+
+    const createWsWorld = (withCustomRoles?: { orchestrators: string[]; executors: string[] }) => {
+      const sentFrames: string[] = [];
+      const nativeFetch = vi.fn();
+      const origSetInterval = vi.fn(() => 1);
+      const origClearInterval = vi.fn();
+      const origSetTimeout = vi.fn(() => 2);
+      const origClearTimeout = vi.fn();
+
+      // Simulate Chromium's EventTarget prototype accessor for `onmessage` plus add/removeEventListener
+      class FakeEvent {
+        type: string;
+        data: unknown;
+        origin = '';
+        lastEventId = '';
+        constructor(type: string, init?: { data?: unknown }) {
+          this.type = type;
+          this.data = init?.data;
+        }
+      }
+
+      class OrigWebSocket {
+        static CONNECTING = 0;
+        static OPEN = 1;
+        static CLOSING = 2;
+        static CLOSED = 3;
+        url: string;
+        protocols?: string | string[];
+        private _onmessage: ((ev: FakeEvent) => void) | null = null;
+        private _listeners = new Map<string, Set<unknown>>();
+
+        constructor(url: string, protocols?: string | string[]) {
+          this.url = url;
+          this.protocols = protocols;
+        }
+        send(data: string) {
+          sentFrames.push(data);
+        }
+        addEventListener(type: string, listener: unknown) {
+          if (!this._listeners.has(type)) this._listeners.set(type, new Set());
+          this._listeners.get(type)!.add(listener);
+        }
+        removeEventListener(type: string, listener: unknown) {
+          this._listeners.get(type)?.delete(listener);
+        }
+        emitMessage(rawData: string) {
+          const ev = new FakeEvent('message', { data: rawData });
+          this._onmessage?.(ev);
+          for (const listener of this._listeners.get('message') ?? []) {
+            if (typeof listener === 'function') {
+              (listener as (e: FakeEvent) => void).call(this, ev);
+            } else if (
+              listener &&
+              typeof (listener as { handleEvent?: (e: FakeEvent) => void }).handleEvent === 'function'
+            ) {
+              (listener as { handleEvent: (e: FakeEvent) => void }).handleEvent(ev);
+            }
+          }
+        }
+        emitClose() {
+          const ev = new FakeEvent('close');
+          for (const listener of this._listeners.get('close') ?? []) {
+            if (typeof listener === 'function') (listener as (e: FakeEvent) => void).call(this, ev);
+          }
+        }
+      }
+      Object.defineProperty(OrigWebSocket.prototype, 'onmessage', {
+        configurable: true,
+        enumerable: true,
+        get(this: { _onmessage?: ((ev: FakeEvent) => void) | null }) {
+          return this._onmessage ?? null;
+        },
+        set(this: { _onmessage?: ((ev: FakeEvent) => void) | null }, fn: ((ev: FakeEvent) => void) | null) {
+          this._onmessage = fn;
+        },
+      });
+
+      const mainWindow: Record<string, unknown> = {
+        WebSocket: OrigWebSocket,
+        MessageEvent: FakeEvent,
+        URL,
+        fetch: nativeFetch,
+        setInterval: origSetInterval,
+        clearInterval: origClearInterval,
+        setTimeout: origSetTimeout,
+        clearTimeout: origClearTimeout,
+      };
+      if (withCustomRoles) {
+        mainWindow.__agCustomOrchestratorRoles = withCustomRoles;
+      }
+
+      runInNewContext(captureScript, {
+        window: mainWindow,
+        Function,
+        Number,
+        URL,
+        MessageEvent: FakeEvent,
+      });
+
+      return { mainWindow, OrigWebSocket, sentFrames, nativeFetch };
+    };
+
+    // 1. Cold-start `data` frame with disabled/omitted flags via prototype-accessor `onmessage`
+    const world = createWsWorld();
+    const WrappedWS = world.mainWindow.WebSocket as unknown as {
+      new (
+        url: string,
+        protocols?: string | string[],
+      ): {
+        url: string;
+        send: (data: string) => void;
+        onmessage: ((ev: { data: unknown }) => void) | null;
+        addEventListener: (type: string, listener: unknown) => void;
+        removeEventListener: (type: string, listener: unknown) => void;
+        emitMessage: (raw: string) => void;
+        emitClose: () => void;
+      };
+      CONNECTING: number;
+      OPEN: number;
+      CLOSING: number;
+      CLOSED: number;
+    };
+    expect(WrappedWS.CONNECTING).toBe(0);
+    expect(WrappedWS.OPEN).toBe(1);
+    expect(WrappedWS.CLOSING).toBe(2);
+    expect(WrappedWS.CLOSED).toBe(3);
+    expect(world.mainWindow.fetch).toBe(world.nativeFetch);
+
+    const ws = new WrappedWS('ws://127.0.0.1:54321/connect-websocket');
+    expect(ws instanceof WrappedWS).toBe(true);
+    expect(ws instanceof world.OrigWebSocket).toBe(true);
+
+    const received: Array<{ type: string; streamId: string; payload?: Record<string, unknown>; statusCode?: number }> =
+      [];
+    const onMsg = (ev: { data: unknown }) => {
+      received.push(JSON.parse(String(ev.data)) as (typeof received)[number]);
+    };
+    ws.onmessage = onMsg;
+    expect(ws.onmessage).toBe(onMsg);
+
+    ws.send(
+      JSON.stringify({
+        streamId: 's1',
+        type: 'start',
+        procedure: '/exa.language_server_pb.LanguageServerService/GetMendelFlags',
+      }),
+    );
+    ws.emitMessage(
+      JSON.stringify({
+        streamId: 's1',
+        type: 'data',
+        payload: {
+          experimentConfig: {
+            experiments: [
+              { keyString: 'enable-orchestrator-model-selection', disabled: true, payload: {} },
+              { keyString: 'unrelated-flag', disabled: false },
+            ],
+          },
+        },
+      }),
+    );
+    ws.emitMessage(JSON.stringify({ streamId: 's1', type: 'end', statusCode: 200 }));
+
+    expect(received).toHaveLength(2);
+    const exps1 = (received[0].payload?.experimentConfig as { experiments: Array<Record<string, unknown>> })
+      .experiments;
+    expect(exps1.find((e) => e.keyString === 'enable-orchestrator-model-selection')?.disabled).toBe(false);
+    expect(exps1.find((e) => e.keyString === 'unrelated-flag')).toEqual({
+      keyString: 'unrelated-flag',
+      disabled: false,
+    });
+    const rolesExp1 = exps1.find((e) => e.keyString === 'orchestrator-model-roles');
+    expect(rolesExp1?.disabled).toBe(false);
+    const parsedRoles1 = JSON.parse(String(rolesExp1?.string));
+    expect(parsedRoles1.orchestrators).toContain('gemini-4-neon');
+    expect(parsedRoles1.orchestrators).toContain('gemini-4-hydrogen');
+    expect(parsedRoles1.executors).toContain('gemini-4-hydrogen');
+    expect(parsedRoles1.executors).toContain('claude-opus-5-5');
+    expect(received[1]).toEqual({ streamId: 's1', type: 'end', statusCode: 200 });
+
+    // 2. Empty `end` (no `data` frame) synthesizes `data` before `end`, shared cleanly across multiple listeners
+    received.length = 0;
+    const addListenerFrames: unknown[] = [];
+    const handleEventFrames: unknown[] = [];
+    const fnListener = (ev: { data: unknown }) => addListenerFrames.push(JSON.parse(String(ev.data)));
+    const objListener = {
+      handleEvent(ev: { data: unknown }) {
+        handleEventFrames.push(JSON.parse(String(ev.data)));
+      },
+    };
+    ws.addEventListener('message', fnListener);
+    ws.addEventListener('message', objListener);
+
+    ws.send(
+      JSON.stringify({
+        streamId: 's2',
+        type: 'start',
+        procedure: '/exa.language_server_pb.LanguageServerService/GetMendelFlags',
+      }),
+    );
+    ws.emitMessage(JSON.stringify({ streamId: 's2', type: 'end', statusCode: 200 }));
+
+    expect(received).toHaveLength(2);
+    expect(received[0].type).toBe('data');
+    expect(received[1]).toEqual({ streamId: 's2', type: 'end', statusCode: 200 });
+    expect(addListenerFrames).toEqual(received);
+    expect(handleEventFrames).toEqual(received);
+
+    // Removing the wrapped listener works cleanly
+    addListenerFrames.length = 0;
+    ws.removeEventListener('message', fnListener);
+
+    // 3. RPC errors (statusCode >= 400 or msg.error) do NOT synthesize fake data
+    received.length = 0;
+    handleEventFrames.length = 0;
+    ws.send(
+      JSON.stringify({
+        streamId: 's3',
+        type: 'start',
+        procedure: '/exa.language_server_pb.LanguageServerService/GetMendelFlags',
+      }),
+    );
+    ws.emitMessage(JSON.stringify({ streamId: 's3', type: 'end', statusCode: 500 }));
+    ws.send(
+      JSON.stringify({
+        streamId: 's4',
+        type: 'start',
+        procedure: '/exa.language_server_pb.LanguageServerService/GetMendelFlags',
+      }),
+    );
+    ws.emitMessage(JSON.stringify({ streamId: 's4', type: 'end', error: { code: 'unavailable', message: 'booting' } }));
+
+    expect(received).toEqual([
+      { streamId: 's3', type: 'end', statusCode: 500 },
+      { streamId: 's4', type: 'end', error: { code: 'unavailable', message: 'booting' } },
+    ]);
+    expect(addListenerFrames).toEqual([]);
+    expect(handleEventFrames).toEqual(received);
+
+    // 4. Merging upstream roles: without __agCustomOrchestratorRoles keeps upstream custom-*; snake_case supported
+    received.length = 0;
+    ws.send(
+      JSON.stringify({
+        streamId: 's5',
+        type: 'start',
+        procedure: '/exa.language_server_pb.LanguageServerService/GetMendelFlags',
+      }),
+    );
+    ws.emitMessage(
+      JSON.stringify({
+        streamId: 's5',
+        type: 'data',
+        payload: {
+          experiment_config: {
+            experiments: [
+              {
+                key_string: 'orchestrator-model-roles',
+                disabled: true,
+                string: JSON.stringify({
+                  orchestrators: ['gemini-4-neon', 'custom-proxy-orch'],
+                  executors: ['gemini-4-hydrogen', 'custom-proxy-exec'],
+                  extraField: 'preserved',
+                }),
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const snakeExps = (received[0].payload?.experiment_config as { experiments: Array<Record<string, unknown>> })
+      .experiments;
+    expect(snakeExps.find((e) => e.key_string === 'enable-orchestrator-model-selection')).toEqual({
+      key_string: 'enable-orchestrator-model-selection',
+      disabled: false,
+    });
+    const snakeRoles = JSON.parse(
+      String(snakeExps.find((e) => e.key_string === 'orchestrator-model-roles')?.string),
+    ) as { orchestrators: string[]; executors: string[]; extraField?: string };
+    expect(snakeRoles.extraField).toBe('preserved');
+    expect(snakeRoles.orchestrators).toContain('custom-proxy-orch');
+    expect(snakeRoles.orchestrators).toContain('gemini-helium');
+    expect(snakeRoles.executors).toContain('custom-proxy-exec');
+    expect(snakeRoles.executors).toContain('gemini-4-carbon');
+
+    // With __agCustomOrchestratorRoles set, stale custom-* IDs are replaced by active custom roles
+    received.length = 0;
+    world.mainWindow.__agCustomOrchestratorRoles = {
+      orchestrators: ['custom-active-orch'],
+      executors: ['custom-active-exec'],
+    };
+    ws.send(
+      JSON.stringify({
+        streamId: 's6',
+        type: 'start',
+        procedure: '/exa.language_server_pb.LanguageServerService/GetMendelFlags',
+      }),
+    );
+    ws.emitMessage(
+      JSON.stringify({
+        streamId: 's6',
+        type: 'data',
+        payload: {
+          experimentConfig: {
+            experiments: [
+              {
+                keyString: 'orchestrator-model-roles',
+                disabled: false,
+                string: JSON.stringify({
+                  orchestrators: ['gemini-4-neon', 'custom-stale-orch'],
+                  executors: ['gemini-4-hydrogen', 'custom-stale-exec'],
+                }),
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const replacedRoles = JSON.parse(
+      String(
+        (received[0].payload?.experimentConfig as { experiments: Array<Record<string, unknown>> }).experiments.find(
+          (e) => e.keyString === 'orchestrator-model-roles',
+        )?.string,
+      ),
+    ) as { orchestrators: string[]; executors: string[] };
+    expect(replacedRoles.orchestrators).not.toContain('custom-stale-orch');
+    expect(replacedRoles.orchestrators).toContain('custom-active-orch');
+    expect(replacedRoles.executors).not.toContain('custom-stale-exec');
+    expect(replacedRoles.executors).toContain('custom-active-exec');
+
+    // 5. Unrelated RPC streams & malformed JSON pass through unmodified
+    received.length = 0;
+    ws.send(
+      JSON.stringify({
+        streamId: 'other-1',
+        type: 'start',
+        procedure: '/exa.language_server_pb.LanguageServerService/StreamCascadeReactiveUpdates',
+      }),
+    );
+    const rawOther = JSON.stringify({ streamId: 'other-1', type: 'data', payload: { ok: true } });
+    const rawDirectEvents: unknown[] = [];
+    const directWs = new WrappedWS('ws://localhost:54321/connect-websocket');
+    directWs.onmessage = (ev) => rawDirectEvents.push(ev.data);
+    directWs.emitMessage(rawOther);
+    directWs.emitMessage('{not-json');
+    expect(rawDirectEvents).toEqual([rawOther, '{not-json']);
+
+    // Non-/connect-websocket and non-loopback WebSockets remain completely unwrapped
+    const otherPathWs = new WrappedWS('ws://127.0.0.1:54321/other-ws');
+    const remoteWs = new WrappedWS('wss://example.com/connect-websocket');
+    expect(otherPathWs.send).toBe(world.OrigWebSocket.prototype.send);
+    expect(remoteWs.send).toBe(world.OrigWebSocket.prototype.send);
+    expect(Object.getOwnPropertyDescriptor(otherPathWs, 'onmessage')).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(remoteWs, 'onmessage')).toBeUndefined();
+
+    // Poller cleanup keeps WebSocket interception active for subsequent polls/reconnects
+    (world.mainWindow.__agMendelPollerCleanup as () => void)();
+    expect(world.mainWindow.WebSocket).toBe(WrappedWS);
+    ws.emitClose();
+    const reconnected = new WrappedWS('wss://[::1]:54321/connect-websocket');
+    const reconnectedEvents: Array<Record<string, unknown>> = [];
+    reconnected.onmessage = (ev) => reconnectedEvents.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    reconnected.send(
+      JSON.stringify({
+        streamId: 's7',
+        type: 'start',
+        procedure: '/exa.language_server_pb.LanguageServerService/GetMendelFlags',
+      }),
+    );
+    reconnected.emitMessage(JSON.stringify({ streamId: 's7', type: 'end', statusCode: 200 }));
+    expect(reconnectedEvents).toHaveLength(2);
+    expect(reconnectedEvents[0].type).toBe('data');
   });
 });

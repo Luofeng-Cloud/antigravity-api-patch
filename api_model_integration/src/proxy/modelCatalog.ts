@@ -396,6 +396,8 @@ export function ensureOrchestratorSelectionFlag(upstream: unknown): { changed: b
   };
 }
 
+export const DEFAULT_GROUPED_THINKING_SUFFIX: ThinkingLevelSuffix = 'high';
+
 export interface SupportedThinkingLevelEntry {
   thinkingSuffix: ThinkingLevelSuffix;
   thinkingDisplayName: string;
@@ -404,6 +406,64 @@ export interface SupportedThinkingLevelEntry {
 export interface GroupedModelEntry {
   displayName: string;
   supportedThinkingLevels: SupportedThinkingLevelEntry[];
+  defaultThinkingSuffix?: ThinkingLevelSuffix;
+}
+
+function resolveGroupedSuffixField(
+  entry: Record<string, unknown>,
+  preferred: ThinkingLevelSuffix,
+): { key: 'defaultThinkingSuffix' | 'default_thinking_suffix'; supported: boolean } {
+  const levels = Array.isArray(entry.supportedThinkingLevels)
+    ? entry.supportedThinkingLevels
+    : Array.isArray(entry.supported_thinking_levels)
+      ? entry.supported_thinking_levels
+      : undefined;
+  const supported = Array.isArray(levels)
+    ? levels.some((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const levelObj = item as Record<string, unknown>;
+        const rawSuffix =
+          typeof levelObj.thinkingSuffix === 'string'
+            ? levelObj.thinkingSuffix
+            : typeof levelObj.thinking_suffix === 'string'
+              ? levelObj.thinking_suffix
+              : '';
+        return rawSuffix.trim().toLowerCase() === preferred;
+      })
+    : false;
+  const key =
+    'supported_thinking_levels' in entry && !('supportedThinkingLevels' in entry)
+      ? 'default_thinking_suffix'
+      : 'defaultThinkingSuffix';
+  return { key, supported };
+}
+
+/**
+ * Populate `defaultThinkingSuffix` (or `default_thinking_suffix`) on grouped model entries
+ * that support the preferred effort level, leaving families without that level untouched.
+ */
+export function applyDefaultThinkingSuffix(
+  groupedModels: Record<string, unknown>,
+  preferred: ThinkingLevelSuffix = DEFAULT_GROUPED_THINKING_SUFFIX,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [groupKey, rawEntry] of Object.entries(groupedModels)) {
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+      out[groupKey] = rawEntry;
+      continue;
+    }
+    const entry = rawEntry as Record<string, unknown>;
+    const { key, supported } = resolveGroupedSuffixField(entry, preferred);
+    if (!supported) {
+      out[groupKey] = rawEntry;
+      continue;
+    }
+    out[groupKey] = {
+      ...entry,
+      [key]: preferred,
+    };
+  }
+  return out;
 }
 
 export interface GroupedModelSourceItem {
@@ -441,6 +501,9 @@ export function buildCustomGroupedModels(items: GroupedModelSourceItem[]): Recor
         thinkingSuffix: lvl,
         thinkingDisplayName: THINKING_DISPLAY_NAMES[lvl],
       })),
+      ...(group.levels.has(DEFAULT_GROUPED_THINKING_SUFFIX)
+        ? { defaultThinkingSuffix: DEFAULT_GROUPED_THINKING_SUFFIX }
+        : {}),
     };
   }
   return result;
@@ -715,18 +778,20 @@ export function mergeCloudCodeCatalog(
   }
   if (!merged) result.models = Object.fromEntries(entries.map((entry) => [entry.slug, { ...entry.mapEntry }]));
 
-  if (entries.length > 0) {
-    if (groupedModels && Object.keys(groupedModels).length > 0) {
-      const existingGrouped =
-        result.groupedModels && typeof result.groupedModels === 'object' && !Array.isArray(result.groupedModels)
-          ? (result.groupedModels as Record<string, unknown>)
-          : undefined;
-      result.groupedModels = {
-        ...groupedModels,
-        ...(existingGrouped || {}),
-      };
-    }
+  const existingGrouped =
+    result.groupedModels && typeof result.groupedModels === 'object' && !Array.isArray(result.groupedModels)
+      ? (result.groupedModels as Record<string, unknown>)
+      : undefined;
+  const customGrouped =
+    entries.length > 0 && groupedModels && Object.keys(groupedModels).length > 0 ? groupedModels : undefined;
+  if (existingGrouped || customGrouped) {
+    result.groupedModels = applyDefaultThinkingSuffix({
+      ...(customGrouped || {}),
+      ...(existingGrouped || {}),
+    });
+  }
 
+  if (entries.length > 0) {
     const ids = [...new Set(entries.map((entry) => entry.slug))];
     const sorts = Array.isArray(result.agentModelSorts) ? result.agentModelSorts : [];
     let attached = false;

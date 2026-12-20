@@ -57,6 +57,7 @@ import {
   legacyLocalModelSlug,
   localModelSlug,
   matchesModelSlug,
+  mergeCloudCodeCatalog,
   parseThinkingVariantName,
 } from '../proxy/modelCatalog';
 import { resolveConfiguredSubagentModel } from '../proxy/subagentModels';
@@ -1338,6 +1339,66 @@ providers:
         { thinkingSuffix: 'xhigh', thinkingDisplayName: 'Extra High' },
       ],
     });
+    expect(grouped[groupKey].defaultThinkingSuffix).toBeUndefined();
+  });
+
+  it('defaults groupedModels to high when high is supported for both custom and native families', () => {
+    const grouped = buildCustomGroupedModels([
+      {
+        name: 'models/hermes/xiaomi/mimo-v2.6-pro@low',
+        slug: 'custom-mimo-low',
+        displayName: 'mimo-v2.6-pro (MiMo) (Low)',
+      },
+      {
+        name: 'models/hermes/xiaomi/mimo-v2.6-pro@medium',
+        slug: 'custom-mimo-medium',
+        displayName: 'mimo-v2.6-pro (MiMo) (Medium)',
+      },
+      {
+        name: 'models/hermes/xiaomi/mimo-v2.6-pro@high',
+        slug: 'custom-mimo-high',
+        displayName: 'mimo-v2.6-pro (MiMo) (High)',
+      },
+      {
+        name: 'models/hermes/xiaomi/limited-lite@low',
+        slug: 'custom-limited-low',
+        displayName: 'limited-lite (Low)',
+      },
+      {
+        name: 'models/hermes/xiaomi/limited-lite@medium',
+        slug: 'custom-limited-medium',
+        displayName: 'limited-lite (Medium)',
+      },
+    ]);
+    expect(grouped['custom-mimo']?.defaultThinkingSuffix).toBe('high');
+    expect(grouped['custom-limited']?.defaultThinkingSuffix).toBeUndefined();
+
+    const mergedWithoutCustom = mergeCloudCodeCatalog(
+      {
+        models: { 'gemini-4-neon-high': { displayName: 'Gemini 4 Neon (High)' } },
+        groupedModels: {
+          'gemini-4-neon': {
+            displayName: 'Gemini 4 Neon',
+            supportedThinkingLevels: [
+              { thinkingSuffix: 'low', thinkingDisplayName: 'Low' },
+              { thinkingSuffix: 'medium', thinkingDisplayName: 'Medium' },
+              { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
+            ],
+          },
+          'legacy-two-level': {
+            displayName: 'Legacy Two Level',
+            supportedThinkingLevels: [
+              { thinkingSuffix: 'low', thinkingDisplayName: 'Low' },
+              { thinkingSuffix: 'medium', thinkingDisplayName: 'Medium' },
+            ],
+          },
+        },
+      },
+      [],
+    );
+    const mergedGroups = mergedWithoutCustom.groupedModels as Record<string, { defaultThinkingSuffix?: string }>;
+    expect(mergedGroups['gemini-4-neon']?.defaultThinkingSuffix).toBe('high');
+    expect(mergedGroups['legacy-two-level']?.defaultThinkingSuffix).toBeUndefined();
   });
 
   it('loads idle_timeout and timeout from hermes_models.yaml (seconds -> ms)', () => {
