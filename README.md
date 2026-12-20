@@ -21,7 +21,6 @@
 </p>
 
 <p>
-  <a href="#-视觉预览">视觉预览</a> ·
   <a href="#-项目定位与核心亮点">核心亮点</a> ·
   <a href="#-系统架构与核心工作流">系统架构</a> ·
   <a href="#-源码目录结构">目录结构</a> ·
@@ -41,49 +40,6 @@
 
 ---
 
-## 🖼️ 视觉预览
-
-<table>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/assets/preview-home-liquid-glass.png" alt="iOS 27 液态玻璃主题与全界面深度汉化首页" width="100%">
-      <br><sub><b>iOS 27 液态玻璃深色主页</b>：深度中文汉化、透明顶栏自愈与底部同行实时指标胶囊</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/assets/preview-model-picker-thinking.png" alt="原生模型选择器与用量看板" width="100%">
-      <br><sub><b>原生模型选择器与用量看板</b>：<code>&lt;模型&gt; (渠道)</code> 紧凑命名、原生 <code>&gt;</code> 多档思考二级菜单与汉化用量统计</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/assets/preview-metrics-pill.png" alt="实时会话指标胶囊与快捷主题切换面板" width="100%">
-      <br><sub><b>SQLite 实时指标胶囊</b>：实时/平均 <code>tok/s</code>、首字延迟、压缩水位、缓存命中、费用统计与快捷主题切换</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/assets/preview-theme-settings.png" alt="外观设置面板集成" width="100%">
-      <br><sub><b>外观设置面板集成</b>：昼夜 4 档预设、Liquid Glass 玻璃透明度滑块与 ios27 自主取色调色</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/assets/preview-hermes-selected-models.png" alt="Hermes 已选模型与 5 档思考路由设置面板" width="100%">
-      <br><sub><b>Hermes 控制台 · 已选模型</b>：5 档思考勾选、自动路由降级提示与单模型行内改名</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/assets/preview-hermes-providers.png" alt="内置提供方预设与自定义节点密钥管理面板" width="100%">
-      <br><sub><b>Hermes 控制台 · 提供方与密钥</b>：内置 31 个提供方预设 + 无限自定义节点与脱敏密钥管理</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/assets/preview-hermes-provider-detail.png" alt="服务商详情与多协议模型识别" width="100%">
-      <br><sub><b>Hermes 控制台 · 服务商详情与模型识别</b>：支持 Base URL 覆盖、手动添加模型 ID 与能力徽章筛选（以 Vertex Express / Gemini 4 为例）</sub>
-    </td>
-  </tr>
-</table>
-
----
-
 ## ✨ 项目定位与核心亮点
 
 本项目为独立桌面版 **Antigravity Desktop（已实测适配 `2.33.0`–`2.42.0`）** 提供一套**100% 独立、零 Python 依赖、声明式配置与可逆增量注入**的第三方大模型接入与 UI 增强体系。它原生内嵌 Hermes 同构配置引擎（`hermes_models.yaml` + `.env`）、免重启热刷新链路、全厂商 4 层通用思考路由与流内泛 400 自动降级学习代理、官方 Cloud Code 容错透传层，以及纯运行时 CDP 昼夜液态玻璃主题、全界面汉化（支持局内一键切换原版英文）与实时遥测守护进程。
@@ -92,7 +48,7 @@
 | :--- | :--- | :--- | :--- |
 | **运行依赖与配置解耦** | 需独立部署 Python / 外部代理服务，或把密钥与模型混存在单一 JSON 文件中 | **纯 TypeScript 零外部运行依赖**；拓扑声明存于 `~/.gemini/antigravity/hermes_models.yaml`，密钥隔离存于 `.env`，支持原子读写与占位符过滤 | [`src/hermes/configLoader.ts`](api_model_integration/src/hermes/configLoader.ts)<br>[`src/hermes/configWriter.ts`](api_model_integration/src/hermes/configWriter.ts) |
 | **免重启热刷新与多服务商发现** | 修改模型或思考等级需重启客户端；手写 JSON 易拼错、渠道多时下拉菜单杂乱 | 设置页原生内嵌**两栏交互式控制台**（31 个主流预设 + 自定义节点），支持 OpenAI / Anthropic / Gemini / Ollama 多协议发现与**改名/切档/增删后 10ms 级免重启实时生效**（LS Connect RPC + Redux 状态同步） | [`src/customPreload.ts`](api_model_integration/src/customPreload.ts)<br>[`src/customIpc.ts`](api_model_integration/src/customIpc.ts) |
-| **5 档思考与全厂商 4 层自适应** | 不同厂商思考参数不兼容，选错档位直接 HTTP 400 或 SSE 流内 `Invalid request` 中断 | 保留原生 `>` **`Low / Medium / High / XHigh / Max` 五档**（支持 `high` 的系列默认即选中 `High`），支持在设置卡片一键勾选注入原生 **`Orchestrator / Executor`** 角色选择器，并在模型菜单内直接提供 **`Orchestrator` 下方独立可展开 `Executor` 二/三级选择行**（含冷启动 `/connect-websocket` `GetMendelFlags` 拦截与 `use-aicode-mendel` 自动同步，重启秒级就绪）；优先透传 `/models` 的 `supportedEfforts`，统一拦截 HTTP `400/422`、SSE 首包 `chunk.error` 与非流式 JSON `error` 并执行保守试探降级，7 天持久化学习至 `runtime_effort_caps.json` | [`src/hermes/reasoningPolicy.ts`](api_model_integration/src/hermes/reasoningPolicy.ts)<br>[`src/proxy/customRequest.ts`](api_model_integration/src/proxy/customRequest.ts) |
+| **5 档思考与全厂商 4 层自适应** | 不同厂商思考参数不兼容，选错档位直接 HTTP 400 或 SSE 流内 `Invalid request` 中断 | 保留原生 `>` 五档并默认对支持 `high` 的模型启用 **`High`**；支持原生 **`Orchestrator / Executor`** 角色（含 `Gemini Helium`、菜单独立 `Executor` 行、非 Pro 账号与冷启动 `/connect-websocket` `GetMendelFlags` 第 0 帧即显）；统一捕获 HTTP `400/422`、SSE 首包与 JSON `error` 执行保守降级并持久化学习 7 天 | [`src/hermes/reasoningPolicy.ts`](api_model_integration/src/hermes/reasoningPolicy.ts)<br>[`src/proxy/customRequest.ts`](api_model_integration/src/proxy/customRequest.ts) |
 | **官方 Cloud Code 与缓存容错** | 切换模型后历史 `thoughtSignature` / `thinking` 签名失效报 400、缺省工具 ID 每轮随机变化击穿前缀缓存，或缺少 Responses 协议支持 | 完整支持 **`OpenAI Chat` / `OpenAI Responses (/v1/responses)` / `Anthropic` / `Gemini Native`** 四协议翻译；保留 `thoughtSignature` 400 自动修复、**Cloud Code Claude `thinking` 签名异常自愈**、**确定性 SHA-256 工具调用 ID + 参数稳定序列化**、Anthropic `cache_control` 断点降级兜底与 **Gemini 4 Long Decode 多跳续传** | [`src/proxy.ts`](api_model_integration/src/proxy.ts)<br>[`src/proxy/translators/responses.ts`](api_model_integration/src/proxy/translators/responses.ts) |
 | **内置浏览器 Chrome 风格网页翻译** | Antigravity 内置浏览器缺乏原生整页翻译，或悬浮窗遮挡网页正文与干扰 AI 浏览器子代理 | 隔离世界无损 DOM 翻译引擎（默认整页替换 + 0ms 还原原文 / 双语对照），地址栏原生嵌入 `G文` 按钮、Google 翻译优先 + Bing 自动回退 + 4000 条 LRU 缓存、右键菜单与 `Alt+T` 快捷键，并严格排除 `mcpAppViews`（`agy-mcp-app://`）及在 AI 子代理接管时自动静默 | [`src/browserTranslate.ts`](api_model_integration/src/browserTranslate.ts)<br>[`src/customPreload.ts`](api_model_integration/src/customPreload.ts) |
 | **昼夜主题、汉化与实时指标** | 硬改前端 bundle 易随小版本失效，且无法感知自定义模型上下文上限 | **纯运行时 CDP 非侵入守护进程**（`core/` 内核 + `user/` 2.5s 热重载），提供 `ios27` 液态玻璃/暖橙/冰蓝/深色预设、原型安全深度汉化（`2,009` 条 `2.42.0` 全量词库 + `audit:i18n` EOCD 自动审计，支持设置页 `主题模式` 行 `[中 \| EN]` 与指标卡片单键 **0ms 局内中英文无损切换**）、侧边栏与模型选择器冗余 Tooltip 抑制，以及基于 `node:sqlite` + `hermes_models.yaml` 的双语 `tok/s / TTFT / 压缩水位 / 费用` 胶囊 | [`theme-patch/core/daemon.mjs`](api_model_integration/theme-patch/core/daemon.mjs)<br>[`theme-patch/core/runtime.js`](api_model_integration/theme-patch/core/runtime.js) |
@@ -116,7 +72,7 @@ flowchart TD
         SLOTS["custom_model_identities.json & runtime_effort_caps.json<br/>(无冲突槽位映射 & 7 天自适应学习上限)"]
     end
 
-    subgraph Proxy["本地回环代理与协议引擎 (127.0.0.1)"]
+    subgraph Proxy["本地回环代理与协议引擎 (127.0.0.1:50999)"]
         Router["请求分流器 (proxy.ts)"]
         Policy["5 档思考路由 & 400/422 降级学习缓存<br/>(reasoningPolicy.ts)"]
         CloudGuard["官方 Cloud Code 透传保护<br/>(thoughtSignature 400 重试 / 目录缓存)"]
@@ -138,7 +94,7 @@ flowchart TD
     Router -->|"自定义第三方模型"| Policy
     Policy --> Trans
     Trans -->|"HTTP 400/422 自动沿梯子降级重试"| Policy
-    Trans -->|"OpenAI / Anthropic / Vertex / AI Studio / Ollama"| Upstream["30+ 主流服务商 & 自定义中转节点"]
+    Trans -->|"OpenAI / Anthropic / Vertex / AI Studio / Ollama"| Upstream["31 个主流服务商 & 自定义中转节点"]
 
     Desktop -.->|"--remote-debugging-port=0 / 9222"| Daemon
     YAML -.->|"读取上下文窗口与模型定价"| Daemon
@@ -154,14 +110,14 @@ flowchart TD
 2. **全厂商 4 层通用思考路由、全通道自愈降级与免重启热刷新（`src/hermes/reasoningPolicy.ts`、`src/proxy/customRequest.ts` & `src/customIpc.ts`）**
    - 保留 `Low / Medium / High / XHigh / Max` 五档与原生 `>` 二级折叠菜单（对支持 `high` 的原生与自定义系列统一设置默认思考档位 `defaultThinkingSuffix: 'high'`；`formatCompactModelDisplayName` 严格将渠道短标签 `(<shortTag>)` 置于档位后缀之前以防破坏原生分组）。
    - **4 层优先级路由 + 全通道捕获**：建立 `运行时实测学习上限 > /models 声明 supportedEfforts > 静态先验（含 DeepSeek V4/Flash 等） > 原样透传` 路由，同时拦截 HTTP `400/422`、HTTP `200` SSE 首包 `chunk.error` 与非流式 JSON `error`；对脱敏泛 400（如 NVIDIA NIM `Invalid request`）执行受限 2 步保守试探降级，仅在收到有效模型输出后才写入 7 天 TTL 的 `runtime_effort_caps.json`。
-   - **配置变更免重启热刷新**：增删改模型、改名、切换思考档位或勾选原生 **`Orchestrator / Executor`** 角色后，通过 `markLocalCatalogFastRefresh()` + 回环 Connect RPC `GetAvailableModels(forceRefresh: true)`（单飞 + 尾随重跑锁）+ 渲染层 Mendel 实验标志（`orchestrator-model-roles`）与 Hub 窗口状态同步实现无感即时生效。
+   - **配置变更免重启热刷新与冷启动角色秒显**：增删改模型、改名、切换思考档位或勾选原生 **`Orchestrator / Executor`** 角色后，通过 `markLocalCatalogFastRefresh()` + 回环 Connect RPC `GetAvailableModels(forceRefresh: true)`（单飞 + 尾随重跑锁）+ `orchestrator-model-roles` 与 Hub 状态同步即时生效；同时在主世界回环 `/connect-websocket` 上拦截 `GetMendelFlags`，确保非 Pro 账号与冷启动第 0 帧即显角色选择器（含补齐 `Gemini Helium`）。
 3. **官方 Cloud Code 容错、前缀缓存加固与多协议翻译（`src/proxy.ts`、`src/proxy/translators/` & `src/hermes/geminiNativeAdapter.ts`）**
    - 切模型或历史消息触发 Gemini `thoughtSignature` 或 Claude `thinking` 签名校验 HTTP 400 时，分别启用 `forceThoughtSignatureSentinel` 或按会话剥离失效思考块并降级重试；原生模型列表请求具备磁盘缓存 `last_native_catalog.json` 与断连新 socket 重试兜底，并支持在 `/v1internal:listExperiments` 中无损合入自定义模型原生角色。
    - **OpenAI Responses API 与 Prompt Cache 加固**：新增 `responses.ts` 实现 `/v1/responses` 全双工 SSE/非流式翻译与工具调用回退去重；OpenAI 与 Anthropic 翻译器统一使用确定性工具调用 ID（`deriveDeterministicToolCallId`）与键序稳定序列化（`stableSerialize`）稳固前缀缓存命中率；Anthropic 协议自动注入 `cache_control` 断点（严格 ≤ 4 断点）并在网关拒收时自动降级重发。
    - 针对 Gemini 3.6+/4 自动清理废弃的 `temperature / topP / topK`，并在 `finishReason: CONTINUATION` 时通过 `continuationToken` 执行多跳长输出续传并合并 Token 用量；OpenAI 思考模型耗尽 `max_tokens` 时正确透传 `MAX_TOKENS` 防止空输出静默失败。
 4. **内置浏览器 Chrome 风格网页翻译与 CDP 液态玻璃主题（`src/browserTranslate.ts`、`src/desktop.ts` & `theme-patch/`）**
    - `browserTranslate.ts` 在独立隔离世界（`TRANSLATE_ISOLATED_WORLD_ID = 9942`）运行无损 DOM 翻译，默认整页替换（`replace`）并支持 0ms 还原原文与双语对照；主进程 `net.fetch` 走系统代理绕过 CSP/CORS，默认 Google 翻译批量 POST 优先并在异常时无缝回退 Bing 翻译；渲染层在地址栏最右侧原生嵌入 `G文` 图标、提供右键菜单与 `Alt+T` / `Alt+Shift+T` 快捷键，且在 AI 浏览器子代理接管标签页时自动静默。
-   - 补回 `2.33.0+` 客户端移除的默认 `--remote-debugging-port=0` 供 CDP 连接；修复内置浏览器透明打孔黑边、`2.35.2+` 顶栏一致、Windows `titleBarOverlay` 冷启动纯白块自愈、侧边栏展开态冗余 Tooltip 抑制，并取消最新一轮对话原生 `75cqh` 底部空白撑高。
+   - 补回 `2.33.0+` 客户端移除的默认 `--remote-debugging-port=0` 供 CDP 连接；修复内置浏览器透明打孔黑边、`2.35.2+` 顶栏对齐与防重叠自愈、Windows `titleBarOverlay` 冷启动纯白块自愈、侧边栏展开态冗余 Tooltip 抑制，并取消最新一轮对话原生 `75cqh` 底部空白撑高。
    - `theme-patch/core/daemon.mjs` 在 Node.js `>= 22.13.0` 自动解锁 `node:sqlite` `O(1)` 增量会话遥测，实时读取 `hermes_models.yaml` 上下文上限展示 `tok/s / TTFT / 压缩水位 / 费用` 胶囊，支持 `user/` 层 2.5 秒热重载；并内置**局内中/英文即时切换**（外观界面 `主题模式` 行 `[ 中 | EN ]` 胶囊 + 指标悬停卡片右上角单键），切英文时秒级调用 `restoreAllTranslations` 无损还原官方英文，并同步将主题/指标自建 UI 切为英文后持久化至 `user/config.json`。
 
 ---
@@ -178,9 +134,8 @@ antigravity-api-patch/
 ├── Antigravity补丁重打.bat                  # Windows 一键重打脚本（含回滚现场防误删护栏、模型补丁 + 主题同步 + 实机验证）
 ├── gemini的Vertex和Studio模型分别接入antigravity与Hermes的说明.md  # Vertex Express / AI Studio 双渠道深度指南
 ├── 源码改动盘点.md                          # 全量源码模块与重构改动盘点文档
-├── docs/assets/                            # 项目实机效果展示截图
 └── api_model_integration/                  # 核心 TypeScript 补丁与主题守护工程
-    ├── package.json                        # 工程脚本（build / test / lint / doctor / patch:check / patch:restore / audit:i18n）
+    ├── package.json                        # 工程脚本（build / test / lint / doctor / update:check / update:prepare / patch:check / patch:restore / audit:i18n）
     ├── repatch.bat / deploy.ps1 / deploy.sh / deploy_linux.sh  # 跨平台补丁执行入口
     ├── src/
     │   ├── desktop.ts / main.ts / preload.ts          # Electron 主进程与预加载入口挂钩（含 2.33.0+ CDP 端口恢复）
@@ -195,10 +150,10 @@ antigravity-api-patch/
     │   │   ├── reasoningPolicy.ts                     # 4 层通用思考路由与全通道 400 降级学习缓存
     │   │   ├── geminiNativeAdapter.ts                 # Vertex Express / AI Studio 规范化与 Gemini 4 Long Decode 续传
     │   │   └── anthropicAdapter.ts                    # Claude 4.6+ / MiniMax M3 自适应思考适配
-    │   ├── proxy/                                     # 代理子系统（customRequest、requestOptions、modelCatalog、translators/{openai,responses,anthropic,google}）
+    │   ├── proxy/                                     # 代理子系统（modelCatalog、cloudCodeRouting、subagentRouting、customRequest、requestOptions、translators/{openai,responses,anthropic,google}）
     │   └── __tests__/                                 # 50 组 Vitest 单元与夹具部署测试（1,284 passed, 2 skipped）
     ├── dist/                                          # 与 src/ 严格同步的预编译 JS 产物（CI 自动校验一致性）
-    ├── scripts/                                       # deploy.mjs / runtime-patch.mjs / doctor.mjs / update-preflight.mjs / audit-i18n.mjs
+    ├── scripts/                                       # deploy.mjs / runtime-patch.mjs / language-server-binary-patch.mjs / doctor.mjs / update-preflight.mjs / audit-i18n.mjs / i18n-ignore.json
     ├── docs/                                          # compatibility / configuration / providers / feature-parity 专题文档
     └── theme-patch/                                   # 昼夜液态玻璃主题、全界面汉化与 SQLite 实时指标守护进程
         ├── install.mjs                                # 跨平台生命周期 CLI（doctor / install / verify / rollback / uninstall）
@@ -281,9 +236,12 @@ node theme-patch/install.mjs uninstall
 # 按需填写你实际使用的服务商密钥（未使用的留空或删除）
 OPENAI_API_KEY=your_openai_api_key
 ANTHROPIC_API_KEY=your_anthropic_api_key
-GEMINI_API_KEY=your_gemini_or_vertex_express_key
-# 使用 Vertex Express (AQ. 开头密钥) 时设置以下 Base URL；使用 AI Studio (AIzaSy 开头) 时注释掉本行
-# GEMINI_BASE_URL=https://aiplatform.googleapis.com/v1beta1/publishers/google
+# Google AI Studio（gemini 预设，AIzaSy... 密钥）
+GOOGLE_API_KEY=your_google_ai_studio_key
+# Google Vertex AI Express（vertex-express 预设，AQ. 密钥，替换 <PROJECT_ID> 为 GCP 项目 ID）
+VERTEX_EXPRESS_API_KEY=your_vertex_express_aq_key
+VERTEX_EXPRESS_BASE_URL=https://aiplatform.googleapis.com/v1beta1/projects/<PROJECT_ID>/locations/global/publishers/google
+# 注：同时向下兼容旧版 GEMINI_API_KEY / GEMINI_BASE_URL（如 3.8-flash 短地址 https://aiplatform.googleapis.com/v1beta1/publishers/google）
 XIAOMI_API_KEY=your_xiaomi_mimo_api_key
 OPENROUTER_API_KEY=your_openrouter_api_key
 NVIDIA_API_KEY=your_nvidia_nim_api_key
@@ -305,11 +263,22 @@ providers:
       mimo-v2.6-flash:
         thinking_levels: [low, medium, high, xhigh]
 
-  vertex_express:
-    name: Vertex Express (Gemini)
+  google_ai_studio:
+    name: Google AI Studio
     provider: gemini
-    base_url: ${GEMINI_BASE_URL}
-    key_env: GEMINI_API_KEY
+    base_url: https://generativelanguage.googleapis.com/v1beta
+    key_env: GOOGLE_API_KEY
+    api_mode: gemini_native
+    supports_vision: true
+    models:
+      gemini-3.8-flash:
+        thinking_levels: [low, medium, high, xhigh]
+
+  vertex_express:
+    name: Google Vertex Express
+    provider: vertex-express
+    base_url: ${VERTEX_EXPRESS_BASE_URL}
+    key_env: VERTEX_EXPRESS_API_KEY
     api_mode: gemini_native
     supports_vision: true
     models:
@@ -328,7 +297,7 @@ providers:
 | :--- | :--- |
 | 兼容性、外置备份与还原机制 | [`api_model_integration/docs/compatibility.md`](api_model_integration/docs/compatibility.md) |
 | 配置字段、5 档思考路由与上下文压缩 | [`api_model_integration/docs/configuration.md`](api_model_integration/docs/configuration.md) |
-| 30+ 服务商预设、端点规范与故障回退 | [`api_model_integration/docs/providers.md`](api_model_integration/docs/providers.md) |
+| 31 个服务商预设、端点规范与故障回退 | [`api_model_integration/docs/providers.md`](api_model_integration/docs/providers.md) |
 | 功能模块边界与源码实现说明 | [`api_model_integration/docs/feature-parity.md`](api_model_integration/docs/feature-parity.md) |
 | Gemini Vertex Express 与 AI Studio 双渠道接入说明 | [`gemini的Vertex和Studio模型分别接入antigravity与Hermes的说明.md`](gemini的Vertex和Studio模型分别接入antigravity与Hermes的说明.md) |
 | 昼夜液态玻璃主题、汉化与热重载改装指南 | [`api_model_integration/theme-patch/README.md`](api_model_integration/theme-patch/README.md) |
