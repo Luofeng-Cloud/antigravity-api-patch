@@ -63,6 +63,7 @@ flowchart TD
     subgraph Client["Antigravity Desktop (Electron 2.33.0–2.42.0)"]
         UI["渲染层与两栏设置面板<br/>(customPreload.ts)"]
         IPC["主进程安全 IPC 桥 & 免重启热刷新<br/>(customIpc.ts · LS Connect RPC + Redux 同步)"]
+        Translate["内置浏览器网页翻译<br/>(browserTranslate.ts · Google/Bing 双引擎)"]
         Desktop["运行时入口加固<br/>(desktop.ts · 恢复 CDP 调试端口)"]
     end
 
@@ -106,13 +107,13 @@ flowchart TD
 
 1. **零外部依赖的 Hermes 同构配置内核（`src/hermes/`）**
    - 内置纯 TypeScript 编写的 `yamlParser.ts`（支持嵌套映射、列表、行内 `{}`/`[]` 与奇偶反斜杠转义校验）与 `dotenv.ts`（优先读取 `.env` 并过滤占位符密钥），无需安装 Python 或本地 Hermes Agent。
-   - `configWriter.ts` 对渲染层只返回 `maskSecret()` 脱敏掩码，写盘采用原子替换；对纯中文或非 ASCII 自定义节点自动生成带 SHA-256 短哈希的 `slugSegment` 与独立 `HERMES_CUSTOM_*_API_KEY`，杜绝模型 ID 冲突与 `.env` 密钥误覆盖。
+   - `configWriter.ts` 对渲染层只返回 `maskSecret()` 脱敏掩码并采用原子写盘；`configLoader.ts` 与 `configWriter.ts` 对纯中文或非 ASCII 自定义节点自动生成带 SHA-256 短哈希的 `slugSegment` 与独立 `HERMES_CUSTOM_*_API_KEY`，杜绝模型 ID 冲突与 `.env` 密钥误覆盖。
 2. **全厂商 4 层通用思考路由、全通道自愈降级与免重启热刷新（`src/hermes/reasoningPolicy.ts`、`src/proxy/customRequest.ts` & `src/customIpc.ts`）**
    - 保留 `Low / Medium / High / XHigh / Max` 五档与原生 `>` 二级折叠菜单（对支持 `high` 的原生与自定义系列统一设置默认思考档位 `defaultThinkingSuffix: 'high'`；`formatCompactModelDisplayName` 严格将渠道短标签 `(<shortTag>)` 置于档位后缀之前以防破坏原生分组）。
    - **4 层优先级路由 + 全通道捕获**：建立 `运行时实测学习上限 > /models 声明 supportedEfforts > 静态先验（含 DeepSeek V4/Flash 等） > 原样透传` 路由，同时拦截 HTTP `400/422`、HTTP `200` SSE 首包 `chunk.error` 与非流式 JSON `error`；对脱敏泛 400（如 NVIDIA NIM `Invalid request`）执行受限 2 步保守试探降级，仅在收到有效模型输出后才写入 7 天 TTL 的 `runtime_effort_caps.json`。
    - **配置变更免重启热刷新与冷启动角色秒显**：增删改模型、改名、切换思考档位或勾选原生 **`Orchestrator / Executor`** 角色后，通过 `markLocalCatalogFastRefresh()` + 回环 Connect RPC `GetAvailableModels(forceRefresh: true)`（单飞 + 尾随重跑锁）+ `orchestrator-model-roles` 与 Hub 状态同步即时生效；同时在主世界回环 `/connect-websocket` 上拦截 `GetMendelFlags`，确保非 Pro 账号与冷启动第 0 帧即显角色选择器（含补齐 `Gemini Helium`）。
 3. **官方 Cloud Code 容错、前缀缓存加固与多协议翻译（`src/proxy.ts`、`src/proxy/translators/` & `src/hermes/geminiNativeAdapter.ts`）**
-   - 切模型或历史消息触发 Gemini `thoughtSignature` 或 Claude `thinking` 签名校验 HTTP 400 时，分别启用 `forceThoughtSignatureSentinel` 或按会话剥离失效思考块并降级重试；原生模型列表请求具备磁盘缓存 `last_native_catalog.json` 与断连新 socket 重试兜底，并支持在 `/v1internal:listExperiments` 中无损合入自定义模型原生角色。
+   - 切模型或历史消息触发签名校验 HTTP 400 时，自定义 Gemini 通道启用 `forceThoughtSignatureSentinel`（`src/proxy/translators/google.ts` + `customRequest.ts`），Cloud Code Claude 通道按会话剥离失效 `thinking` 块并降级重试；原生模型列表请求具备磁盘缓存 `last_native_catalog.json` 与断连新 socket 重试兜底，并支持在 `/v1internal:listExperiments` 中无损合入自定义模型原生角色。
    - **OpenAI Responses API 与 Prompt Cache 加固**：新增 `responses.ts` 实现 `/v1/responses` 全双工 SSE/非流式翻译与工具调用回退去重；OpenAI 与 Anthropic 翻译器统一使用确定性工具调用 ID（`deriveDeterministicToolCallId`）与键序稳定序列化（`stableSerialize`）稳固前缀缓存命中率；Anthropic 协议自动注入 `cache_control` 断点（严格 ≤ 4 断点）并在网关拒收时自动降级重发。
    - 针对 Gemini 3.6+/4 自动清理废弃的 `temperature / topP / topK`，并在 `finishReason: CONTINUATION` 时通过 `continuationToken` 执行多跳长输出续传并合并 Token 用量；OpenAI 思考模型耗尽 `max_tokens` 时正确透传 `MAX_TOKENS` 防止空输出静默失败。
 4. **内置浏览器 Chrome 风格网页翻译与 CDP 液态玻璃主题（`src/browserTranslate.ts`、`src/desktop.ts` & `theme-patch/`）**
@@ -156,6 +157,7 @@ antigravity-api-patch/
     ├── scripts/                                       # deploy.mjs / runtime-patch.mjs / language-server-binary-patch.mjs / doctor.mjs / update-preflight.mjs / audit-i18n.mjs / i18n-ignore.json
     ├── docs/                                          # compatibility / configuration / providers / feature-parity 专题文档
     └── theme-patch/                                   # 昼夜液态玻璃主题、全界面汉化与 SQLite 实时指标守护进程
+        ├── README.md                                  # 主题配置、汉化架构与热重载使用说明
         ├── install.mjs                                # 跨平台生命周期 CLI（doctor / install / verify / rollback / uninstall）
         ├── core/                                      # manifest.json / daemon.mjs / runtime.js / theme.css / i18n.json
         └── user/                                      # 升级无损保留的个人改装层（config.json / custom.css / custom.js / i18n.override.json）
@@ -198,12 +200,11 @@ node scripts/deploy.mjs --patch-language-server
 # 3. 运行只读健康诊断
 npm run doctor
 
-# 4. （可选）安装昼夜液态玻璃主题、深度汉化与实时指标守护进程
-cd theme-patch
-node install.mjs doctor
-node install.mjs install
+# 4. （可选）在 api_model_integration/ 下安装昼夜液态玻璃主题、深度汉化与实时指标守护进程
+node theme-patch/install.mjs doctor
+node theme-patch/install.mjs install
 # 启动 Antigravity 客户端后执行实机验收：
-node install.mjs verify --wait
+node theme-patch/install.mjs verify --wait
 ```
 
 > [!TIP]
@@ -309,5 +310,5 @@ providers:
 
 ## 🤝 贡献指南与开源协议
 
-- **参与贡献**：欢迎提交 Issue 反馈新版 Antigravity 兼容性或通过 Pull Request 补充新服务商预设与测试用例；提交前请确保在 `api_model_integration/` 下通过 `npm run build`、`npm test`、`npm run lint` 以及 `git diff --exit-code -- dist`。
+- **参与贡献**：欢迎提交 Issue 反馈新版 Antigravity 兼容性或通过 Pull Request 补充新服务商预设与测试用例；提交前请确保在 `api_model_integration/` 下通过 `npm run build`、`npm test`、`npm run lint` 以及 `git diff --exit-code -- dist`（若改动 `theme-patch/core/`，需先运行 `node theme-patch/install.mjs build-manifest` 同步校验清单）。
 - **开源协议**：本项目基于 [Apache License 2.0](LICENSE) 协议开源。
