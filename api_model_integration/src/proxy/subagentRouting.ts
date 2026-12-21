@@ -361,8 +361,7 @@ export class SubagentRoutingBridge {
 
           // Batched form: parameters.properties.Subagents.items.properties.Model
           const array =
-            object(object(parameters.properties)?.Subagents) ??
-            object(object(parameters.properties)?.subagents);
+            object(object(parameters.properties)?.Subagents) ?? object(object(parameters.properties)?.subagents);
           const arrayModel =
             object(object(object(array?.items)?.properties)?.Model) ??
             object(object(object(array?.items)?.properties)?.model);
@@ -374,8 +373,7 @@ export class SubagentRoutingBridge {
 
           // Flat form: parameters.properties.Model
           const directModel =
-            object(object(parameters.properties)?.Model) ??
-            object(object(parameters.properties)?.model);
+            object(object(parameters.properties)?.Model) ?? object(object(parameters.properties)?.model);
           if (directModel) {
             delete directModel.enum;
             directModel.description = DESCRIPTION;
@@ -399,6 +397,7 @@ export class SubagentRoutingBridge {
           const markerStates: TokenState[] = [];
           const entryMarkers = new Map<number, string>();
           let expired = false;
+          let foreignParent = false;
           for (let index = 0; index < entries.length; index++) {
             const entry = entries[index];
             if (!entry) continue;
@@ -419,8 +418,8 @@ export class SubagentRoutingBridge {
                 expired = true;
                 continue;
               }
-              if (context.stable && state.scope !== context.scope)
-                throw new SubagentRoutingError('Subagent tool history belongs to another parent conversation.');
+              const isForeign = context.stable && state.scope !== context.scope;
+              if (isForeign) foreignParent = true;
               markerStates.push(state);
               entryMarkers.set(index, token);
               if (state.selector === undefined) {
@@ -430,7 +429,7 @@ export class SubagentRoutingBridge {
                 entry.Model = state.selector;
                 if ('model' in entry) entry.model = state.selector;
               }
-              state.touched = this.now();
+              if (!isForeign) state.touched = this.now();
             }
           }
           const ids = new Set(markerStates.map((state) => callKey(state.scope, state.toolId)));
@@ -452,6 +451,11 @@ export class SubagentRoutingBridge {
             if (saved.intents[index]?.token !== token)
               throw new SubagentRoutingError('Subagent tool history changed the order of its spawn markers.');
           }
+          // Forked conversations / Side Questions (/btw) inherit parent tool
+          // history under a new cascade_id. Strip and restore display selectors
+          // read-only, without mutating parent TTLs or queueing bindings from
+          // copied function responses.
+          if (foreignParent) continue;
           if (!id) call.id = saved.toolId;
           const wireId = identifier(call.id);
           if (wireId) pending.set(wireId, saved);

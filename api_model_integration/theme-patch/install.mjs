@@ -3,7 +3,7 @@
  * antigravity-theme-patch · 一键安装、自检、安全模式验证、打包与回滚 CLI (install.mjs)
  *
  * 支持子命令：
- *   node install.mjs install [--channel auto|stable|insiders] [--preset ios-27-mono] [--target-dir <dir>]
+ *   node install.mjs install [--channel auto|stable|insiders] [--preset native] [--target-dir <dir>]
  *   node install.mjs doctor  [--channel auto|stable|insiders] [--target-dir <dir>]
  *   node install.mjs verify  [--safe-mode] [--wait] [--channel auto|stable|insiders] [--target-dir <dir>]
  *   node install.mjs rollback [--target-dir <dir>]
@@ -936,10 +936,16 @@ async function runInstall() {
   } else if (currentCfg.preset === 'high-contrast') {
     currentCfg.preset = 'warm-paper';
   } else if (!currentCfg.preset) {
-    currentCfg.preset = 'ios-27-mono';
+    currentCfg.preset = 'native';
   }
   if (!currentCfg.darkPreset) {
-    currentCfg.darkPreset = 'ios-27-mono';
+    const LIGHT_TO_DARK_PRESET = {
+      native: 'native',
+      'warm-paper': 'dark-gray',
+      'ice-blue': 'dark-blue',
+      'ios-27-mono': 'ios-27-mono'
+    };
+    currentCfg.darkPreset = (preset && LIGHT_TO_DARK_PRESET[preset]) || 'native';
   }
   if (typeof currentCfg.glassOpacity !== 'number' || !Number.isFinite(currentCfg.glassOpacity)) {
     currentCfg.glassOpacity = 0.56;

@@ -1,8 +1,8 @@
 {
   "enabled": true,
   "channel": "auto",
-  "preset": "ios-27-mono",
-  "darkPreset": "ios-27-mono",
+  "preset": "native",
+  "darkPreset": "native",
   "contextLimit": 512000,
   "modules": {
     "i18n": true,

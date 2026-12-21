@@ -147,8 +147,8 @@ let cachedPatchVersion = '';
 let activeConfig = {
   enabled: true,
   channel: 'auto',
-  preset: 'ios-27-mono',
-  darkPreset: 'ios-27-mono',
+  preset: 'native',
+  darkPreset: 'native',
   glassOpacity: 0.56,
   iosTintColor: 'auto',
   iosTintStrength: 20,
@@ -266,14 +266,14 @@ function rebuildBundleIfNeeded() {
   };
   const VALID_LIGHT_PRESETS = ['native', 'ios-27-mono', 'warm-paper', 'ice-blue'];
   const VALID_DARK_PRESETS = ['native', 'ios-27-mono', 'dark-gray', 'dark-blue'];
-  const rawPreset = String(userCfg.preset || 'ios-27-mono').trim();
+  const rawPreset = String(userCfg.preset || 'native').trim();
   const preset = VALID_LIGHT_PRESETS.includes(rawPreset)
     ? rawPreset
-    : LEGACY_LIGHT_MAP[rawPreset] || LEGACY_LIGHT_MAP[rawPreset.toLowerCase()] || 'ios-27-mono';
-  const rawDarkPreset = String(userCfg.darkPreset || 'ios-27-mono').trim();
+    : LEGACY_LIGHT_MAP[rawPreset] || LEGACY_LIGHT_MAP[rawPreset.toLowerCase()] || 'native';
+  const rawDarkPreset = String(userCfg.darkPreset || 'native').trim();
   const darkPreset = VALID_DARK_PRESETS.includes(rawDarkPreset)
     ? rawDarkPreset
-    : LEGACY_DARK_MAP[rawDarkPreset] || LEGACY_DARK_MAP[rawDarkPreset.toLowerCase()] || 'ios-27-mono';
+    : LEGACY_DARK_MAP[rawDarkPreset] || LEGACY_DARK_MAP[rawDarkPreset.toLowerCase()] || 'native';
   const rawGlassOpacity = Number(userCfg.glassOpacity);
   const glassOpacity = Number.isFinite(rawGlassOpacity)
     ? Math.min(0.92, Math.max(0.20, Math.round(rawGlassOpacity * 100) / 100))

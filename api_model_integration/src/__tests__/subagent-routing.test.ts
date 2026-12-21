@@ -584,9 +584,7 @@ describe('subagent routing at the common Gemini boundary', () => {
       ...parent(),
       tools: [
         {
-          functionDeclarations: [
-            { name: 'invoke_subagent', parameters: flatSchema },
-          ],
+          functionDeclarations: [{ name: 'invoke_subagent', parameters: flatSchema }],
         },
       ],
     };
@@ -638,10 +636,7 @@ describe('subagent routing at the common Gemini boundary', () => {
     // History replay restores the custom Model so parent does not retry
     const historyBody: GeminiBody = {
       ...parent(),
-      contents: [
-        ...parent().contents,
-        rewritten.content,
-      ],
+      contents: [...parent().contents, rewritten.content],
     };
     const restored = bridge.prepareRequest(historyBody, resolve);
     const restoredCall = restored.body.contents[1].parts[0].functionCall as {
@@ -649,5 +644,62 @@ describe('subagent routing at the common Gemini boundary', () => {
     };
     expect(restoredCall.args.Model).toBe('custom-a');
     expect(restoredCall.args.Prompt).toBe('Perform deep research');
+  });
+
+  it('allows forked conversations (/btw) to replay parent subagent history read-only', () => {
+    const bridge = new SubagentRoutingBridge();
+    const emitted = spawn(bridge, ['custom-a', 'custom-b']);
+    const forked = history(emitted, [{ conversationId: 'child-a' }, { conversationId: 'child-b' }], 'side-question');
+    const prepared = bridge.prepareRequest(forked, resolve);
+    expect(prepared.modelName).toBeUndefined();
+    expect(JSON.stringify(prepared.body)).not.toContain('antigravity-subagent-route');
+    const restored = prepared.body.contents[1].parts[0].functionCall as ReturnType<typeof call>;
+    expect(restored.args.Subagents).toEqual([
+      { Model: 'custom-a', Prompt: 'Task 0' },
+      { Model: 'custom-b', Prompt: 'Task 1' },
+    ]);
+  });
+
+  it('keeps forked history replay read-only without extending parent TTL or binding spoofed responses', () => {
+    let now = 0;
+    const bridge = new SubagentRoutingBridge({ now: () => now, ttlMs: 100 });
+    const emitted = spawn(bridge, ['custom-a'], 'parent');
+    now = 50;
+    const forked = history(emitted, { conversationId: 'spoofed-child' }, 'side-question');
+    const prepared = bridge.prepareRequest(forked, resolve);
+    expect(prepared.modelName).toBeUndefined();
+    expect(bridge.prepareRequest(child('Next turn', 'spoofed-child'), resolve).modelName).toBeUndefined();
+    now = 101;
+    expect(() => bridge.prepareRequest(child(prompt(emitted), 'real-child'), resolve)).toThrow(/expired/);
+  });
+
+  it('allows a forked conversation to spawn its own independent custom-model subagent', () => {
+    const bridge = new SubagentRoutingBridge();
+    const parentCall = spawn(bridge, ['custom-a'], 'parent');
+    const prepared = bridge.prepareRequest(
+      history(parentCall, { conversationId: 'parent-child' }, 'side-question'),
+      resolve,
+    );
+    const sideCall = bridge.rewriteCandidate(candidate(['custom-b']), prepared.context, resolve);
+    expect(bridge.prepareRequest(child(prompt(sideCall), 'side-child'), resolve).modelName).toBe('custom-b');
+    expect(bridge.prepareRequest(child(prompt(parentCall), 'parent-child-direct'), resolve).modelName).toBe('custom-a');
+  });
+
+  it('still rejects tampered markers in forked conversation history', () => {
+    const bridge = new SubagentRoutingBridge();
+    const first = spawn(bridge, ['custom-a'], 'parent-a');
+    const second = spawn(bridge, ['custom-b'], 'parent-b');
+    const mixed = candidate(['custom-a', 'custom-b']);
+    call(mixed).args.Subagents[0].Prompt = prompt(first);
+    call(mixed).args.Subagents[1].Prompt = prompt(second);
+    expect(() => bridge.prepareRequest(history(mixed, undefined, 'side-question'), resolve)).toThrow(
+      /unrelated spawn markers/,
+    );
+
+    const ordered = spawn(bridge, ['custom-a', 'pro'], 'parent-a');
+    call(ordered).args.Subagents.reverse();
+    expect(() => bridge.prepareRequest(history(ordered, undefined, 'side-question'), resolve)).toThrow(
+      /order of its spawn markers/,
+    );
   });
 });

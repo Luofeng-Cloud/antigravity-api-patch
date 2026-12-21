@@ -26,8 +26,8 @@
     boot.modules || {}
   );
 
-  const DEFAULT_PRESET = boot.preset || 'ios-27-mono';
-  const DEFAULT_DARK_PRESET = boot.darkPreset || 'ios-27-mono';
+  const DEFAULT_PRESET = boot.preset || 'native';
+  const DEFAULT_DARK_PRESET = boot.darkPreset || 'native';
   const DEFAULT_GLASS_OPACITY = (() => {
     const n = Number(boot.glassOpacity);
     return Number.isFinite(n) ? Math.min(0.92, Math.max(0.20, Math.round(n * 100) / 100)) : 0.56;
@@ -538,7 +538,7 @@
     ) {
       return PRESETS.IOS_27_MONO;
     }
-    return PRESETS.IOS_27_MONO;
+    return PRESETS.NATIVE;
   }
 
   function normalizeDarkPreset(val) {
@@ -565,7 +565,7 @@
     ) {
       return PRESETS.IOS_27_MONO;
     }
-    return PRESETS.IOS_27_MONO;
+    return 'native';
   }
 
   const LIGHT_TO_DARK_PRESET = {
