@@ -1484,6 +1484,50 @@ providers:
     });
   });
 
+  it('classifies OpenAI model types via non-chat blocklist instead of dropping type=model/multimodal/chat_completion', async () => {
+    const dir = makeTempDir();
+    const baseUrl = await startMockServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            object: 'list',
+            data: [
+              { id: 'deepseek-v4.1-flash-1214', type: 'model' },
+              { id: 'glm-5.4', type: 'multimodal', output_modalities: ['text/plain'] },
+              { id: 'minimax-m4', type: 'chat_completion' },
+              { id: 'custom-embed', type: 'embedding' },
+              { id: 'custom-gen-img', type: 'image-generation' },
+              { id: 'custom-tts-only', type: 'tts' },
+              { id: 'image-only-out', type: 'model', output_modalities: ['image'] },
+              { id: 'qwen-audio-3.1-tts-next', type: 'model' },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const res = await discoverProviderModels({
+      dataDirectory: dir,
+      scopeKey: 'mayi-test',
+      providerId: 'custom',
+      baseUrl: `${baseUrl}/v1`,
+      apiKey: 'sk-test-mayi',
+      forceRefresh: true,
+    });
+    expect(res.success).toBe(true);
+    expect(res.models.find((m) => m.id === 'deepseek-v4.1-flash-1214')?.isChatModel).toBe(true);
+    expect(res.models.find((m) => m.id === 'glm-5.4')?.isChatModel).toBe(true);
+    expect(res.models.find((m) => m.id === 'minimax-m4')?.isChatModel).toBe(true);
+    expect(res.models.find((m) => m.id === 'custom-embed')?.isChatModel).toBe(false);
+    expect(res.models.find((m) => m.id === 'custom-gen-img')?.isChatModel).toBe(false);
+    expect(res.models.find((m) => m.id === 'custom-tts-only')?.isChatModel).toBe(false);
+    expect(res.models.find((m) => m.id === 'image-only-out')?.isChatModel).toBe(false);
+    expect(res.models.find((m) => m.id === 'qwen-audio-3.1-tts-next')?.isChatModel).toBe(false);
+  });
+
   it('exposes separate Google AI Studio and Google Vertex Express presets with <PROJECT_ID> guard and legacy coexistence', async () => {
     expect(HERMES_PROVIDERS.some((p) => p.id === 'gemini' && p.name === 'Google AI Studio')).toBe(true);
     const vertexPreset = HERMES_PROVIDERS.find((p) => p.id === 'vertex-express');

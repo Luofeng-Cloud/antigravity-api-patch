@@ -610,8 +610,9 @@ function forwardCloudCodeExperiments(req, res, body, targetUrl, roleIds) {
                         const parsed = JSON.parse(decoded.toString('utf8'));
                         const roleMerge = (0, modelCatalog_1.mergeOrchestratorModelRoles)(parsed, roleIds);
                         const selectionMerge = (0, modelCatalog_1.ensureOrchestratorSelectionFlag)(roleMerge.payload);
-                        if (roleMerge.changed || selectionMerge.changed) {
-                            outBody = Buffer.from(JSON.stringify(selectionMerge.payload), 'utf8');
+                        const i18nMerge = (0, modelCatalog_1.ensureNativeI18nFlag)(selectionMerge.payload);
+                        if (roleMerge.changed || selectionMerge.changed || i18nMerge.changed) {
+                            outBody = Buffer.from(JSON.stringify(i18nMerge.payload), 'utf8');
                             delete resHeaders['content-encoding'];
                             resHeaders['content-length'] = String(outBody.length);
                             const signature = `${roleIds.orchestrators.join(',')}|${roleIds.executors.join(',')}`;

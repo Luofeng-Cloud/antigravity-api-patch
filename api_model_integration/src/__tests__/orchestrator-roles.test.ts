@@ -12,6 +12,7 @@ import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import {
   DEFAULT_NATIVE_ORCHESTRATOR_ROLES,
   EXTRA_NATIVE_ORCHESTRATOR_ROLES,
+  ensureNativeI18nFlag,
   ensureNonEmptyCatalogRoleIntersection,
   ensureOrchestratorSelectionFlag,
   extractEnabledCatalogRoleCandidates,
@@ -668,9 +669,10 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     const synthesized = await post(`${proxy.url}/v1internal:listExperiments`);
     expect(synthesized.status).toBe(200);
     const synthFlags = (JSON.parse(synthesized.body.toString('utf8')) as { flags: Record<string, unknown>[] }).flags;
-    expect(synthFlags).toHaveLength(3);
+    expect(synthFlags).toHaveLength(4);
     expect(synthFlags[1].name).toBe('orchestrator-model-roles');
     expect(synthFlags[2]).toEqual({ name: 'enable-orchestrator-model-selection', boolValue: true });
+    expect(synthFlags[3]).toEqual({ name: 'enable-i18n', boolValue: true });
     expect(JSON.parse(synthFlags[1].stringValue as string)).toEqual({
       orchestrators: [
         ...DEFAULT_NATIVE_ORCHESTRATOR_ROLES.orchestrators,
@@ -858,6 +860,181 @@ describe('non-Pro Mendel & catalog helpers', () => {
       name: 'enable-orchestrator-model-selection',
       bool_value: true,
     });
+  });
+
+  it('ensureNativeI18nFlag enables false or omitted enable-i18n flags in camelCase and snake_case', () => {
+    expect(ensureNativeI18nFlag({ flags: [{ name: 'enable-i18n', boolValue: true }] }).changed).toBe(false);
+
+    const flippedCamel = ensureNativeI18nFlag({
+      flags: [{ name: 'enable-i18n', boolValue: false }],
+    });
+    expect(flippedCamel.changed).toBe(true);
+    expect((flippedCamel.payload as { flags: unknown[] }).flags[0]).toEqual({
+      name: 'enable-i18n',
+      boolValue: true,
+    });
+
+    const flippedSnake = ensureNativeI18nFlag({
+      flags: [{ name: 'enable-i18n', bool_value: false }],
+    });
+    expect(flippedSnake.changed).toBe(true);
+    expect((flippedSnake.payload as { flags: unknown[] }).flags[0]).toEqual({
+      name: 'enable-i18n',
+      bool_value: true,
+    });
+
+    const addedSnake = ensureNativeI18nFlag({ flags: [{ name: 'other', bool_value: true }] });
+    expect(addedSnake.changed).toBe(true);
+    expect((addedSnake.payload as { flags: unknown[] }).flags[1]).toEqual({
+      name: 'enable-i18n',
+      bool_value: true,
+    });
+  });
+
+  it('customPreload main-world script unlocks enable-i18n and patches /i18n/zh-CN.json terminology', async () => {
+    const preloadSource = fs.readFileSync(path.resolve('src/customPreload.ts'), 'utf8');
+    const scriptMatch = preloadSource.match(/const MENDEL_POLLER_CAPTURE_SCRIPT = (`[\s\S]*?`);/);
+    expect(scriptMatch).toBeTruthy();
+    const captureScript = runInNewContext(`(${scriptMatch![1]})`, {}) as string;
+
+    class OrigWS {
+      _onmsg: ((ev: { data: string }) => void) | null = null;
+      constructor(public url: string) {}
+      send() {}
+      emitMessage(raw: string) {
+        if (this._onmsg) this._onmsg({ data: raw });
+      }
+    }
+    Object.defineProperty(OrigWS.prototype, 'onmessage', {
+      configurable: true,
+      get() {
+        return this._onmsg;
+      },
+      set(fn: ((ev: { data: string }) => void) | null) {
+        this._onmsg = fn;
+      },
+    });
+    class FakeEvent {
+      type: string;
+      data: unknown;
+      origin: string;
+      lastEventId: string;
+      constructor(type: string, init?: { data?: unknown; origin?: string; lastEventId?: string }) {
+        this.type = type;
+        this.data = init?.data;
+        this.origin = init?.origin || '';
+        this.lastEventId = init?.lastEventId || '';
+      }
+    }
+    const nativeFetch = vi.fn(async (url: string) => {
+      if (String(url).includes('zh-CN.json')) {
+        return new Response(
+          JSON.stringify({
+            a: { message: '编排器模型' },
+            b: { message: '执行器模型' },
+            c: { message: 'Loading PDF viewer' },
+            d: { message: '其他正常' },
+            e: { message: '将常规步骤交由更快的执行器处理。' },
+            '7804136739694774178': { message: '高' },
+            '6677704110634258611': { message: '极高' },
+            '8994862757688248838': { message: '低' },
+            '8203512856594066487': { message: '中' },
+            '8565715711921200468': { message: '极高' },
+            '568011029262335217': { message: '最大' },
+            '5696981899281314975': { message: '无' },
+            '6538099442894763933': { message: 'Beta 版' },
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'content-length': '123',
+              'content-encoding': 'gzip',
+            },
+          },
+        );
+      }
+      return new Response(JSON.stringify({ keep: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const mainWindow: Record<string, unknown> = {
+      WebSocket: OrigWS,
+      fetch: nativeFetch,
+      Response,
+      Headers,
+      URL,
+      MessageEvent: FakeEvent,
+      location: { href: 'http://127.0.0.1:54321/app' },
+      setInterval: vi.fn(() => 1),
+      clearInterval: vi.fn(),
+      setTimeout: vi.fn(() => 2),
+      clearTimeout: vi.fn(),
+    };
+    runInNewContext(captureScript, {
+      window: mainWindow,
+      Function,
+      Number,
+      URL,
+      MessageEvent: FakeEvent,
+      Response,
+      Headers,
+    });
+
+    // 1) GetMendelFlags interceptor enables enable-i18n on cold-start frames
+    const WrappedWS = mainWindow.WebSocket as new (url: string) => OrigWS;
+    const ws = new WrappedWS('ws://127.0.0.1:54321/connect-websocket');
+    const received: string[] = [];
+    ws.onmessage = (ev) => received.push(ev.data);
+    ws.send(
+      JSON.stringify({
+        type: 'start',
+        streamId: 's1',
+        procedure: '/exa.language_server_pb.LanguageServerService/GetMendelFlags',
+      }),
+    );
+    ws.emitMessage(
+      JSON.stringify({
+        streamId: 's1',
+        type: 'data',
+        payload: {
+          experimentConfig: {
+            experiments: [{ keyString: 'enable-i18n', disabled: true }],
+          },
+        },
+      }),
+    );
+    expect(received).toHaveLength(1);
+    const patchedFrame = JSON.parse(received[0]) as {
+      payload: { experimentConfig: { experiments: Array<{ keyString: string; disabled: boolean }> } };
+    };
+    expect(
+      patchedFrame.payload.experimentConfig.experiments.find((entry) => entry.keyString === 'enable-i18n'),
+    ).toEqual({ keyString: 'enable-i18n', disabled: false });
+
+    // 2) /i18n/zh-CN.json fetch interceptor applies terminology corrections and omits stale headers
+    const patchedRes = await (mainWindow.fetch as typeof fetch)('/i18n/zh-CN.json?v=3daa6e17');
+    expect(patchedRes.headers.get('content-encoding')).toBeNull();
+    expect(patchedRes.headers.get('content-type')).toContain('application/json');
+    const patchedJson = (await patchedRes.json()) as Record<string, { message: string }>;
+    expect(patchedJson.a.message).toBe('Orchestrator 模型');
+    expect(patchedJson.b.message).toBe('Executor 模型');
+    expect(patchedJson.c.message).toBe('正在加载 PDF 查看器');
+    expect(patchedJson.d.message).toBe('其他正常');
+    expect(patchedJson.e.message).toBe('将常规步骤交由更快的 Executor 处理。');
+    expect(patchedJson['7804136739694774178'].message).toBe('High');
+    expect(patchedJson['6677704110634258611'].message).toBe('Extra High');
+    expect(patchedJson['8994862757688248838'].message).toBe('Low');
+    expect(patchedJson['8203512856594066487'].message).toBe('Medium');
+    expect(patchedJson['8565715711921200468'].message).toBe('Extra');
+    expect(patchedJson['568011029262335217'].message).toBe('Max');
+    expect(patchedJson['5696981899281314975'].message).toBe('None');
+    expect(patchedJson['6538099442894763933'].message).toBe('Beta');
+
+    // 3) Non-matching URLs pass through untouched
+    const otherRes = await (mainWindow.fetch as typeof fetch)('/api/other');
+    expect(await otherRes.json()).toEqual({ keep: true });
   });
 
   it('mergeCloudCodeCatalog skips synthetic container on Pro catalogs and avoids placeholder collisions on non-Pro', () => {

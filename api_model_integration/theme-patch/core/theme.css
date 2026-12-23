@@ -175,6 +175,7 @@ html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) #antigravity\
 
 /* 搜索栏聚焦单圈几何（显式排除 checkbox/radio/range，兼容已汉化 placeholder，保护无障碍键盘焦点可见性） */
 html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) input[placeholder*="Search"],
+html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) input[placeholder*="搜索"],
 html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) input[data-ag-orig-placeholder*="Search"],
 html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) [data-testid="new-tab-search-input"],
 html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) input:not([type="checkbox"]):not([type="radio"]):not([type="range"])[class*="focus:border-primary"],
@@ -183,6 +184,7 @@ html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) input:not([ty
 }
 
 html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) input[placeholder*="Search"]:is(:focus, :focus-visible),
+html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) input[placeholder*="搜索"]:is(:focus, :focus-visible),
 html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) input[data-ag-orig-placeholder*="Search"]:is(:focus, :focus-visible),
 html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) [data-testid="new-tab-search-input"]:is(:focus, :focus-visible),
 html:not([data-ag-active-native="true"]):not([data-ag-active-ios]) input:not([type="checkbox"]):not([type="radio"]):not([type="range"])[class*="focus:border-primary"]:is(:focus, :focus-visible),

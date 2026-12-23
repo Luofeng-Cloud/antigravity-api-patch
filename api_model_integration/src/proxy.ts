@@ -152,6 +152,7 @@ import {
   catalogDisplayNames,
   catalogModelSlug,
   collectOptedInOrchestratorRoleIds,
+  ensureNativeI18nFlag,
   ensureNonEmptyCatalogRoleIntersection,
   ensureOrchestratorSelectionFlag,
   extractEnabledCatalogRoleCandidates,
@@ -725,8 +726,9 @@ function forwardCloudCodeExperiments(
               const parsed = JSON.parse(decoded.toString('utf8'));
               const roleMerge = mergeOrchestratorModelRoles(parsed, roleIds);
               const selectionMerge = ensureOrchestratorSelectionFlag(roleMerge.payload);
-              if (roleMerge.changed || selectionMerge.changed) {
-                outBody = Buffer.from(JSON.stringify(selectionMerge.payload), 'utf8');
+              const i18nMerge = ensureNativeI18nFlag(selectionMerge.payload);
+              if (roleMerge.changed || selectionMerge.changed || i18nMerge.changed) {
+                outBody = Buffer.from(JSON.stringify(i18nMerge.payload), 'utf8');
                 delete resHeaders['content-encoding'];
                 resHeaders['content-length'] = String(outBody.length);
                 const signature = `${roleIds.orchestrators.join(',')}|${roleIds.executors.join(',')}`;

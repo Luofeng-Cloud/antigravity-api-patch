@@ -207,6 +207,7 @@ const MENDEL_POLLER_CAPTURE_SCRIPT = `(function () {
           : 'keyString';
         var selEntry = null;
         var rolesEntry = null;
+        var i18nEntry = null;
         for (var i = 0; i < exps.length; i++) {
           var entry = exps[i];
           if (!entry || typeof entry !== 'object') continue;
@@ -215,6 +216,8 @@ const MENDEL_POLLER_CAPTURE_SCRIPT = `(function () {
             selEntry = entry;
           } else if (name === 'orchestrator-model-roles') {
             rolesEntry = entry;
+          } else if (name === 'enable-i18n') {
+            i18nEntry = entry;
           }
         }
         if (selEntry) {
@@ -223,6 +226,13 @@ const MENDEL_POLLER_CAPTURE_SCRIPT = `(function () {
           var selNew = { disabled: false };
           selNew[keyField] = 'enable-orchestrator-model-selection';
           exps.push(selNew);
+        }
+        if (i18nEntry) {
+          i18nEntry.disabled = false;
+        } else {
+          var i18nNew = { disabled: false };
+          i18nNew[keyField] = 'enable-i18n';
+          exps.push(i18nNew);
         }
         var mergedRoles = mergeRolesJson(
           rolesEntry && typeof rolesEntry.string === 'string' ? rolesEntry.string : ''
@@ -430,6 +440,129 @@ const MENDEL_POLLER_CAPTURE_SCRIPT = `(function () {
       } catch (_e) {}
       window.WebSocket = WrappedWS;
     }
+    if (
+      typeof window.fetch === 'function' &&
+      typeof window.Response === 'function' &&
+      typeof window.Headers === 'function' &&
+      !window.__agZhCnFetchPatched
+    ) {
+      window.__agZhCnFetchPatched = true;
+      var origFetch = window.fetch;
+      var zhCnExactMap = {
+        'Loading PDF viewer': '正在加载 PDF 查看器',
+        'Unable to load PDF viewer.': '无法加载 PDF 查看器。',
+        'Got it': '知道了',
+        'Enjoy the reset!': '尽情享受本次额度重置！',
+        'Happy holidays.': '节日快乐。',
+        'Enjoy the reset! Happy holidays.': '尽情享受本次额度重置！节日快乐。',
+        'Hide holiday hat': '隐藏节日帽',
+        'Holiday gift': '节日礼遇',
+        'Holiday reset gift': '节日重置礼遇',
+        'A holiday reset, on us': '为您送上节日额度重置礼遇',
+        'Your Gemini usage limits have been reset!': '您的 Gemini 用量限额已重置！'
+      };
+      var zhCnIdOverrides = {
+        '5696981899281314975': 'None',
+        '8994862757688248838': 'Low',
+        '8203512856594066487': 'Medium',
+        '7804136739694774178': 'High',
+        '8565715711921200468': 'Extra',
+        '6677704110634258611': 'Extra High',
+        '568011029262335217': 'Max',
+        '6538099442894763933': 'Beta'
+      };
+      var patchZhCnText = function (text, key) {
+        if (key && Object.prototype.hasOwnProperty.call(zhCnIdOverrides, key)) return zhCnIdOverrides[key];
+        if (typeof text !== 'string' || !text) return text;
+        if (zhCnExactMap[text]) return zhCnExactMap[text];
+        var out = text;
+        if (out.indexOf('编排器') !== -1) {
+          out = out.replace(/编排器(?=[\\u4e00-\\u9fff])/g, 'Orchestrator ').replace(/编排器/g, 'Orchestrator');
+        }
+        if (out.indexOf('执行器') !== -1) {
+          out = out
+            .replace(/([\\u4e00-\\u9fff])执行器(?=[\\u4e00-\\u9fff])/g, '$1 Executor ')
+            .replace(/([\\u4e00-\\u9fff])执行器/g, '$1 Executor')
+            .replace(/执行器(?=[\\u4e00-\\u9fff])/g, 'Executor ')
+            .replace(/执行器/g, 'Executor');
+        }
+        return out;
+      };
+      var isZhCnCatalogUrl = function (input) {
+        try {
+          var raw =
+            typeof input === 'string'
+              ? input
+              : input && typeof input.href === 'string'
+                ? input.href
+                : input && typeof input.url === 'string'
+                  ? input.url
+                  : String(input || '');
+          if (!raw) return false;
+          var base = (window.location && window.location.href) || 'http://127.0.0.1/';
+          var UrlCtor = window.URL || (typeof URL === 'function' ? URL : null);
+          if (UrlCtor) {
+            var u = new UrlCtor(raw, base);
+            if (
+              u.hostname !== '127.0.0.1' &&
+              u.hostname !== 'localhost' &&
+              u.hostname !== '::1' &&
+              u.hostname !== '[::1]'
+            ) {
+              return false;
+            }
+            return (u.pathname || '').toLowerCase().slice(-16) === '/i18n/zh-cn.json';
+          }
+          return raw.split('?')[0].toLowerCase().slice(-16) === '/i18n/zh-cn.json';
+        } catch (_e) {
+          return false;
+        }
+      };
+      window.fetch = function (input, init) {
+        var args = arguments;
+        var p = origFetch.apply(this, args);
+        if (!isZhCnCatalogUrl(input)) return p;
+        return Promise.resolve(p).then(function (res) {
+          if (!res || !res.ok || typeof res.clone !== 'function') return res;
+          return res.clone().json().then(
+            function (data) {
+              if (!data || typeof data !== 'object' || Array.isArray(data)) return res;
+              var changed = false;
+              for (var k in data) {
+                if (!Object.prototype.hasOwnProperty.call(data, k)) continue;
+                var entry = data[k];
+                if (typeof entry === 'string') {
+                  var nextStr = patchZhCnText(entry, k);
+                  if (nextStr !== entry) {
+                    data[k] = nextStr;
+                    changed = true;
+                  }
+                } else if (entry && typeof entry === 'object' && typeof entry.message === 'string') {
+                  var nextMsg = patchZhCnText(entry.message, k);
+                  if (nextMsg !== entry.message) {
+                    entry.message = nextMsg;
+                    changed = true;
+                  }
+                }
+              }
+              if (!changed) return res;
+              var headers = new window.Headers(res.headers || {});
+              headers.delete('content-length');
+              headers.delete('content-encoding');
+              headers.set('content-type', 'application/json; charset=utf-8');
+              return new window.Response(JSON.stringify(data), {
+                status: res.status,
+                statusText: res.statusText,
+                headers: headers
+              });
+            },
+            function () {
+              return res;
+            }
+          );
+        });
+      };
+    }
   } catch (_e) {}
 })();`;
 function isLoopbackHubLocation() {
@@ -606,9 +739,17 @@ window.addEventListener('DOMContentLoaded', () => {
         if (!root)
             return null;
         const headings = Array.from(root.querySelectorAll('h1,h2,h3,h4,[role="heading"],div,span'));
-        const heading = headings.find((node) => node.children.length === 0 &&
-            /^(Models\s*(?:&|and)\s*Usage|Model Settings|MCP Servers|MCP|模型与用量|模型设置|MCP 服务器)$/i.test(node.textContent?.trim() || '') &&
-            isSettingsContent(node));
+        const isSemanticHeading = (node) => /^H[1-4]$/.test(node.tagName) || node.getAttribute('role') === 'heading';
+        const heading = headings.find((node) => {
+            if (!isSettingsContent(node))
+                return false;
+            const text = node.textContent?.trim() || '';
+            if (node.children.length === 0 &&
+                /^(Models\s*(?:&|and)\s*Usage|Model Settings|MCP Servers|MCP|模型与用量|模型设置|MCP 服务器)$/i.test(text)) {
+                return true;
+            }
+            return isSemanticHeading(node) && !node.querySelector('button') && /^(Models|模型配置|模型)$/i.test(text);
+        });
         if (heading) {
             const section = heading.closest('section');
             if (section && root.contains(section))
@@ -1354,7 +1495,7 @@ window.addEventListener('DOMContentLoaded', () => {
                     const chatOnlyLabel = element('label', 'agy-level-chip');
                     const chatOnlyCb = element('input');
                     chatOnlyCb.type = 'checkbox';
-                    const chatOnly = providerChatOnlyFilter.get(p.scopeKey) ?? true;
+                    const chatOnly = providerChatOnlyFilter.get(p.scopeKey) ?? false;
                     chatOnlyCb.checked = chatOnly;
                     chatOnlyLabel.append(chatOnlyCb, document.createTextNode('仅显示对话模型'));
                     filterBar.append(filterInput, chatOnlyLabel);
@@ -1363,7 +1504,7 @@ window.addEventListener('DOMContentLoaded', () => {
                     const renderChecklist = () => {
                         checklist.replaceChildren();
                         const fq = (providerModelFilter.get(p.scopeKey) || '').trim().toLowerCase();
-                        const onlyChat = providerChatOnlyFilter.get(p.scopeKey) ?? true;
+                        const onlyChat = providerChatOnlyFilter.get(p.scopeKey) ?? false;
                         const visibleItems = combinedList.filter((m) => {
                             if (onlyChat && !m.isChatModel && !selectedMap.has(m.id))
                                 return false;

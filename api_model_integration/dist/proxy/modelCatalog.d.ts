@@ -81,6 +81,14 @@ export declare function ensureOrchestratorSelectionFlag(upstream: unknown): {
     changed: boolean;
     payload: unknown;
 };
+/**
+ * Ensure `enable-i18n` is enabled in a Cloud Code `ListExperimentsResponse` so
+ * Antigravity unlocks its built-in native `/i18n/zh-CN.json` catalog and language selector.
+ */
+export declare function ensureNativeI18nFlag(upstream: unknown): {
+    changed: boolean;
+    payload: unknown;
+};
 export declare const DEFAULT_GROUPED_THINKING_SUFFIX: ThinkingLevelSuffix;
 export interface SupportedThinkingLevelEntry {
     thinkingSuffix: ThinkingLevelSuffix;

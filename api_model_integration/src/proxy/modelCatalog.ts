@@ -396,6 +396,59 @@ export function ensureOrchestratorSelectionFlag(upstream: unknown): { changed: b
   };
 }
 
+/**
+ * Ensure `enable-i18n` is enabled in a Cloud Code `ListExperimentsResponse` so
+ * Antigravity unlocks its built-in native `/i18n/zh-CN.json` catalog and language selector.
+ */
+export function ensureNativeI18nFlag(upstream: unknown): { changed: boolean; payload: unknown } {
+  if (!upstream || typeof upstream !== 'object' || Array.isArray(upstream)) {
+    return { changed: false, payload: upstream };
+  }
+  const root = upstream as Record<string, unknown>;
+  if (!Array.isArray(root.flags)) return { changed: false, payload: upstream };
+
+  const usesSnakeCase = root.flags.some(
+    (entry) =>
+      Boolean(entry) &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      ('string_value' in (entry as Record<string, unknown>) ||
+        'bool_value' in (entry as Record<string, unknown>) ||
+        'int_value' in (entry as Record<string, unknown>) ||
+        'float_value' in (entry as Record<string, unknown>)),
+  );
+  const idx = root.flags.findIndex(
+    (entry) =>
+      Boolean(entry) &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      (entry as Record<string, unknown>).name === 'enable-i18n',
+  );
+  if (idx >= 0) {
+    const existing = root.flags[idx] as Record<string, unknown>;
+    if (existing.boolValue === true || existing.bool_value === true) {
+      return { changed: false, payload: upstream };
+    }
+    const boolKey =
+      'bool_value' in existing || (!('boolValue' in existing) && usesSnakeCase) ? 'bool_value' : 'boolValue';
+    return {
+      changed: true,
+      payload: {
+        ...root,
+        flags: root.flags.map((entry, index) => (index === idx ? { ...existing, [boolKey]: true } : entry)),
+      },
+    };
+  }
+  const boolKey = usesSnakeCase ? 'bool_value' : 'boolValue';
+  return {
+    changed: true,
+    payload: {
+      ...root,
+      flags: [...root.flags, { name: 'enable-i18n', [boolKey]: true }],
+    },
+  };
+}
+
 export const DEFAULT_GROUPED_THINKING_SUFFIX: ThinkingLevelSuffix = 'high';
 
 export interface SupportedThinkingLevelEntry {

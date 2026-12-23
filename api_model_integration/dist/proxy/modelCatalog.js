@@ -12,6 +12,7 @@ exports.withBuiltInOrchestratorRoles = withBuiltInOrchestratorRoles;
 exports.collectOptedInOrchestratorRoleIds = collectOptedInOrchestratorRoleIds;
 exports.mergeOrchestratorModelRoles = mergeOrchestratorModelRoles;
 exports.ensureOrchestratorSelectionFlag = ensureOrchestratorSelectionFlag;
+exports.ensureNativeI18nFlag = ensureNativeI18nFlag;
 exports.applyDefaultThinkingSuffix = applyDefaultThinkingSuffix;
 exports.buildCustomGroupedModels = buildCustomGroupedModels;
 exports.isOrchestratorContainerId = isOrchestratorContainerId;
@@ -347,6 +348,51 @@ function ensureOrchestratorSelectionFlag(upstream) {
         payload: {
             ...root,
             flags: [...root.flags, { name: 'enable-orchestrator-model-selection', [boolKey]: true }],
+        },
+    };
+}
+/**
+ * Ensure `enable-i18n` is enabled in a Cloud Code `ListExperimentsResponse` so
+ * Antigravity unlocks its built-in native `/i18n/zh-CN.json` catalog and language selector.
+ */
+function ensureNativeI18nFlag(upstream) {
+    if (!upstream || typeof upstream !== 'object' || Array.isArray(upstream)) {
+        return { changed: false, payload: upstream };
+    }
+    const root = upstream;
+    if (!Array.isArray(root.flags))
+        return { changed: false, payload: upstream };
+    const usesSnakeCase = root.flags.some((entry) => Boolean(entry) &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        ('string_value' in entry ||
+            'bool_value' in entry ||
+            'int_value' in entry ||
+            'float_value' in entry));
+    const idx = root.flags.findIndex((entry) => Boolean(entry) &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        entry.name === 'enable-i18n');
+    if (idx >= 0) {
+        const existing = root.flags[idx];
+        if (existing.boolValue === true || existing.bool_value === true) {
+            return { changed: false, payload: upstream };
+        }
+        const boolKey = 'bool_value' in existing || (!('boolValue' in existing) && usesSnakeCase) ? 'bool_value' : 'boolValue';
+        return {
+            changed: true,
+            payload: {
+                ...root,
+                flags: root.flags.map((entry, index) => (index === idx ? { ...existing, [boolKey]: true } : entry)),
+            },
+        };
+    }
+    const boolKey = usesSnakeCase ? 'bool_value' : 'boolValue';
+    return {
+        changed: true,
+        payload: {
+            ...root,
+            flags: [...root.flags, { name: 'enable-i18n', [boolKey]: true }],
         },
     };
 }

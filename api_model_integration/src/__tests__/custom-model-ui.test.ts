@@ -166,7 +166,9 @@ describe('Hermes standalone model settings panel in customPreload', () => {
     f.document.getElementById('native-refresh')!.addEventListener('click', refreshClick);
     f.setModels([sampleModel]);
     await f.click('重新加载配置');
-    await vi.waitFor(() => expect(f.document.getElementById('agy-custom-models-content')!.textContent).toContain('GPT-4o'));
+    await vi.waitFor(() =>
+      expect(f.document.getElementById('agy-custom-models-content')!.textContent).toContain('GPT-4o'),
+    );
     expect(f.invoke).toHaveBeenCalledWith('hermes:reload-models');
     expect(refreshClick).toHaveBeenCalledTimes(1);
     expect(f.document.getElementById('agy-main-status')!.textContent).toContain('共 1 个模型');
@@ -273,6 +275,25 @@ describe('Hermes standalone model settings panel in customPreload', () => {
     dialog.style.display = '';
     await vi.waitFor(() => expect(dialog.querySelector('#agy-custom-models-section')).toBeTruthy());
     expect(f.document.querySelectorAll('#agy-custom-models-section')).toHaveLength(1);
+  });
+
+  it.each(['Models', '模型配置', '模型'])('mounts under split 2.43.0 settings heading %s', async (headingText) => {
+    const f = await fixture(
+      `<div role="dialog" aria-label="Settings"><div class="overflow-y-auto"><div id="models-page"><h2>${headingText}</h2></div></div></div>`,
+      [sampleModel],
+      'http://127.0.0.1:54321/c/conversation',
+    );
+    expect(f.document.querySelector('#models-page > #agy-custom-models-section')).toBeTruthy();
+    expect(f.document.querySelectorAll('#agy-custom-models-section')).toHaveLength(1);
+  });
+
+  it.each([
+    '<div role="dialog" aria-label="Settings"><div class="overflow-y-auto"><div id="usage-page"><h2>Usage</h2></div></div></div>',
+    '<div role="dialog" aria-label="设置"><div class="overflow-y-auto"><div id="usage-page"><h2>用量</h2></div></div></div>',
+    '<div role="dialog" aria-label="Settings"><div class="overflow-y-auto"><div id="general-page"><h2>General</h2><span>Models</span><div>模型</div></div></div></div>',
+  ])('does not mount on non-Models settings pages or plain text matches', async (html) => {
+    const f = await fixture(html, [sampleModel], 'http://127.0.0.1:54321/c/conversation');
+    expect(f.document.querySelector('#agy-custom-models-section')).toBeNull();
   });
 
   it('preserves revert-button anti-deadlock protection when generation is active', async () => {
@@ -438,25 +459,43 @@ describe('Hermes standalone model settings panel in customPreload', () => {
       envExists: true,
       models: structuredClone(modelsList),
       warnings: [],
-      slotUsage: { used: modelsList.length, capacity: 651, remaining: 651 - modelsList.length, activeVariants: modelsList.length },
+      slotUsage: {
+        used: modelsList.length,
+        capacity: 651,
+        remaining: 651 - modelsList.length,
+        activeVariants: modelsList.length,
+      },
     });
 
     const invoke = vi.fn(async (channel: string, arg?: Record<string, unknown>) => {
       if (channel === 'storage:get-custom-models') return structuredClone(modelsList);
       if (channel === 'hermes:get-status' || channel === 'hermes:reload-models') return makeStatus();
-      if (channel === 'hermes:get-providers') return { success: true, providers: structuredClone(providersState), status: makeStatus() };
+      if (channel === 'hermes:get-providers')
+        return { success: true, providers: structuredClone(providersState), status: makeStatus() };
       if (channel === 'hermes:save-provider-credentials') {
         providersState[0].hasApiKey = true;
         providersState[0].maskedKey = 'nvap...-999';
         providersState[0].configured = true;
-        return { success: true, provider: providersState[0], providers: structuredClone(providersState), status: makeStatus() };
+        return {
+          success: true,
+          provider: providersState[0],
+          providers: structuredClone(providersState),
+          status: makeStatus(),
+        };
       }
       if (channel === 'hermes:discover-models') {
         return {
           success: true,
           scopeKey: 'nvidia',
           models: [
-            { id: 'deepseek-r1', supportsThinking: true, supportsVision: false, isChatModel: true, source: 'live', contextWindow: 131072 },
+            {
+              id: 'deepseek-r1',
+              supportsThinking: true,
+              supportsVision: false,
+              isChatModel: true,
+              source: 'live',
+              contextWindow: 131072,
+            },
             { id: 'nv-embed-qa', supportsThinking: false, supportsVision: false, isChatModel: false, source: 'live' },
           ],
           providers: structuredClone(providersState),
@@ -544,7 +583,12 @@ describe('Hermes standalone model settings panel in customPreload', () => {
           enabled: true,
           selectedModels: [],
         });
-        return { success: true, provider: providersState[providersState.length - 1], providers: structuredClone(providersState), status: makeStatus() };
+        return {
+          success: true,
+          provider: providersState[providersState.length - 1],
+          providers: structuredClone(providersState),
+          status: makeStatus(),
+        };
       }
       throw new Error(`Unexpected IPC: ${channel}`);
     });
@@ -556,7 +600,9 @@ describe('Hermes standalone model settings panel in customPreload', () => {
       Request,
     });
     Object.assign(dom.window, {
-      fetch: vi.fn(async () => new Response(JSON.stringify({ models: {} }), { headers: { 'content-type': 'application/json' } })),
+      fetch: vi.fn(
+        async () => new Response(JSON.stringify({ models: {} }), { headers: { 'content-type': 'application/json' } }),
+      ),
     });
     runInContext(preload, dom.getInternalVMContext());
     dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
@@ -575,18 +621,40 @@ describe('Hermes standalone model settings panel in customPreload', () => {
     discoverBtn.click();
     await settle();
 
-    expect(invoke).toHaveBeenCalledWith('hermes:save-provider-credentials', expect.objectContaining({ scopeKey: 'nvidia', apiKey: 'nvapi-secret-key-999' }));
+    expect(invoke).toHaveBeenCalledWith(
+      'hermes:save-provider-credentials',
+      expect.objectContaining({ scopeKey: 'nvidia', apiKey: 'nvapi-secret-key-999' }),
+    );
     expect(invoke).toHaveBeenCalledWith('hermes:discover-models', expect.objectContaining({ scopeKey: 'nvidia' }));
-    // Chat-only filter shows deepseek-r1 and hides nv-embed-qa
+    // Shows all discovered models by default; toggling "仅显示对话模型" hides non-chat models
+    const updatedCard = doc.querySelector('[data-provider-body="nvidia"]')!;
+    const chatOnlyLabel = Array.from(updatedCard.querySelectorAll('label')).find((l) =>
+      l.textContent?.includes('仅显示对话模型'),
+    );
+    const chatOnlyCb = chatOnlyLabel?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(chatOnlyCb).toBeTruthy();
+    expect(chatOnlyCb!.checked).toBe(false);
+    expect(doc.querySelector('[data-model-check="deepseek-r1"]')).toBeTruthy();
+    expect(doc.querySelector('[data-model-check="nv-embed-qa"]')).toBeTruthy();
+
+    chatOnlyCb!.checked = true;
+    chatOnlyCb!.dispatchEvent(new dom.window.Event('change'));
     expect(doc.querySelector('[data-model-check="deepseek-r1"]')).toBeTruthy();
     expect(doc.querySelector('[data-model-check="nv-embed-qa"]')).toBeNull();
+
+    chatOnlyCb!.checked = false;
+    chatOnlyCb!.dispatchEvent(new dom.window.Event('change'));
+    expect(doc.querySelector('[data-model-check="nv-embed-qa"]')).toBeTruthy();
 
     // Check deepseek-r1 -> enables Option A 4-level submenu and refreshes native picker
     const cb = doc.querySelector<HTMLInputElement>('[data-model-check="deepseek-r1"] input[type="checkbox"]')!;
     cb.checked = true;
     cb.dispatchEvent(new dom.window.Event('change'));
     await settle();
-    expect(invoke).toHaveBeenCalledWith('hermes:toggle-model', expect.objectContaining({ scopeKey: 'nvidia', modelId: 'deepseek-r1', enabled: true }));
+    expect(invoke).toHaveBeenCalledWith(
+      'hermes:toggle-model',
+      expect.objectContaining({ scopeKey: 'nvidia', modelId: 'deepseek-r1', enabled: true }),
+    );
     expect(refreshClicks).toHaveBeenCalled();
 
     // Switch back to models tab -> sees 1 grouped card with 4 档自由切换 badge & controls
@@ -615,7 +683,9 @@ describe('Hermes standalone model settings panel in customPreload', () => {
     form.querySelector<HTMLInputElement>('[data-field="name"]')!.value = 'my-relay';
     form.querySelector<HTMLInputElement>('[data-field="baseUrl"]')!.value = 'https://relay.example.com/v1';
     form.querySelector<HTMLInputElement>('[data-field="apiKey"]')!.value = 'sk-custom-1234';
-    Array.from(form.querySelectorAll('button')).find((b) => b.textContent === '保存自定义节点')!.click();
+    Array.from(form.querySelectorAll('button'))
+      .find((b) => b.textContent === '保存自定义节点')!
+      .click();
     await settle();
     expect(invoke).toHaveBeenCalledWith(
       'hermes:save-custom-provider',
@@ -660,10 +730,32 @@ describe('Hermes standalone model settings panel in customPreload', () => {
             variantCount: 5,
             effortRoutes: {
               low: { requested: 'low', effective: 'low', redirected: false, stripped: false, source: 'passthrough' },
-              medium: { requested: 'medium', effective: 'medium', redirected: false, stripped: false, source: 'passthrough' },
+              medium: {
+                requested: 'medium',
+                effective: 'medium',
+                redirected: false,
+                stripped: false,
+                source: 'passthrough',
+              },
               high: { requested: 'high', effective: 'high', redirected: false, stripped: false, source: 'passthrough' },
-              xhigh: { requested: 'xhigh', effective: 'high', redirected: true, stripped: false, source: 'static', badgeText: '→ High', reason: 'Xiaomi MiMo 官方最高支持 high' },
-              max: { requested: 'max', effective: 'high', redirected: true, stripped: false, source: 'runtime', badgeText: '→ High', reason: '接口最高支持 high（HTTP 400 自动降级）' },
+              xhigh: {
+                requested: 'xhigh',
+                effective: 'high',
+                redirected: true,
+                stripped: false,
+                source: 'static',
+                badgeText: '→ High',
+                reason: 'Xiaomi MiMo 官方最高支持 high',
+              },
+              max: {
+                requested: 'max',
+                effective: 'high',
+                redirected: true,
+                stripped: false,
+                source: 'runtime',
+                badgeText: '→ High',
+                reason: '接口最高支持 high（HTTP 400 自动降级）',
+              },
             },
           },
         ],
@@ -714,7 +806,9 @@ describe('Hermes standalone model settings panel in customPreload', () => {
       Request,
     });
     Object.assign(dom.window, {
-      fetch: vi.fn(async () => new Response(JSON.stringify({ models: {} }), { headers: { 'content-type': 'application/json' } })),
+      fetch: vi.fn(
+        async () => new Response(JSON.stringify({ models: {} }), { headers: { 'content-type': 'application/json' } }),
+      ),
     });
     runInContext(preload, dom.getInternalVMContext());
     dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
@@ -810,7 +904,8 @@ describe('Hermes standalone model settings panel in customPreload', () => {
     const invoke = vi.fn(async (channel: string, arg?: Record<string, unknown>) => {
       if (channel === 'storage:get-custom-models') return buildModels();
       if (channel === 'hermes:get-status') return buildStatus();
-      if (channel === 'hermes:get-providers') return { success: true, providers: buildProviders(), status: buildStatus() };
+      if (channel === 'hermes:get-providers')
+        return { success: true, providers: buildProviders(), status: buildStatus() };
       if (channel === 'hermes:update-model-thinking') {
         const nextName = typeof arg?.displayName === 'string' ? arg.displayName.trim() : '';
         currentLabel = nextName || 'gemini-4-argon (Vertex)';
@@ -826,7 +921,9 @@ describe('Hermes standalone model settings panel in customPreload', () => {
       Request,
     });
     Object.assign(dom.window, {
-      fetch: vi.fn(async () => new Response(JSON.stringify({ models: {} }), { headers: { 'content-type': 'application/json' } })),
+      fetch: vi.fn(
+        async () => new Response(JSON.stringify({ models: {} }), { headers: { 'content-type': 'application/json' } }),
+      ),
     });
     runInContext(preload, dom.getInternalVMContext());
     dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));

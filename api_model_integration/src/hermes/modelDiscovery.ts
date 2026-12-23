@@ -81,6 +81,9 @@ const CACHE_FILENAME = 'provider_models_cache.json';
 const NON_CHAT_MODEL_RE =
   /(?:^|[/:-])(?:text-embedding|embedding|embed|bge-|e5-|rerank|whisper|tts|bark|speech|stable-diffusion|flux|sdxl|dall-e|imagen|veo|sora|moderation|omni-moderation|clip-|vit-|dpt-|birefnet|depth|sam2|audio-gen|realtime|transcribe|nv-embed|neva|cosmos|paligemma)(?:$|[-_:/0-9.])|embedding|rerank|whisper|stable-diffusion|flux|sdxl|dall-e|imagen|moderation/i;
 
+const NON_CHAT_TYPE_RE =
+  /(?:^|[-_:/\s])(?:embedding|embeddings|embed|rerank|reranker|audio|tts|stt|speech|whisper|image|images|video|moderation|transcribe|transcription|realtime)(?:$|[-_:/\s0-9])/i;
+
 export function isNonChatModelId(modelId: string): boolean {
   const cleaned = (modelId || '').trim();
   if (!cleaned) return true;
@@ -97,9 +100,7 @@ function asPositiveInt(value: unknown): number | undefined {
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function sanitizeUrlForDisplay(rawUrl: string): string {
@@ -124,7 +125,10 @@ function redactErrorMessage(text: string): string {
 }
 
 function keyFingerprint(apiKey: string): string {
-  return createHash('sha256').update(apiKey || '').digest('hex').slice(0, 8);
+  return createHash('sha256')
+    .update(apiKey || '')
+    .digest('hex')
+    .slice(0, 8);
 }
 
 function buildCacheKey(scopeKey: string, baseUrl: string, apiKey: string): string {
@@ -141,7 +145,12 @@ function readCacheFile(dataDirectory: string): CacheFileSchema {
   const filename = path.join(dataDirectory, CACHE_FILENAME);
   try {
     const parsed = JSON.parse(fs.readFileSync(filename, 'utf8')) as Partial<CacheFileSchema>;
-    if (parsed?.version === 1 && parsed.entries && typeof parsed.entries === 'object' && !Array.isArray(parsed.entries)) {
+    if (
+      parsed?.version === 1 &&
+      parsed.entries &&
+      typeof parsed.entries === 'object' &&
+      !Array.isArray(parsed.entries)
+    ) {
       return { version: 1, entries: parsed.entries };
     }
   } catch {
@@ -236,14 +245,20 @@ export function lookupCachedSupportedEfforts(
           m.supportedEfforts!.some((raw) => normalizeEffortToken(String(raw)) === lvl),
         );
         if (normalized.length > 0) {
-          const modelKey = m.id.trim().replace(/^models\//i, '').toLowerCase();
+          const modelKey = m.id
+            .trim()
+            .replace(/^models\//i, '')
+            .toLowerCase();
           map.set(`${baseKey}::${modelKey}`, normalized);
         }
       }
     }
     cachedEffortsIndex = { filename, mtimeMs: stat.mtimeMs, size: stat.size, map };
   }
-  const key = `${normalizeBaseUrlForLookup(apiUrl)}::${modelId.trim().replace(/^models\//i, '').toLowerCase()}`;
+  const key = `${normalizeBaseUrlForLookup(apiUrl)}::${modelId
+    .trim()
+    .replace(/^models\//i, '')
+    .toLowerCase()}`;
   return cachedEffortsIndex.map.get(key);
 }
 
@@ -277,7 +292,9 @@ function fetchJsonOnce(
     const requestHeaders: Record<string, string> = { ...headers };
     if (parsed.origin !== initialOrigin) {
       for (const name of Object.keys(requestHeaders)) {
-        if (['authorization', 'x-api-key', 'x-goog-api-key', 'cookie', 'proxy-authorization'].includes(name.toLowerCase())) {
+        if (
+          ['authorization', 'x-api-key', 'x-goog-api-key', 'cookie', 'proxy-authorization'].includes(name.toLowerCase())
+        ) {
           delete requestHeaders[name];
         }
       }
@@ -434,7 +451,11 @@ function parseOpenAiModelList(json: Record<string, unknown> | undefined, format:
     const itemType = typeof item.type === 'string' ? item.type.toLowerCase() : '';
 
     const contextWindow = asPositiveInt(
-      item.context_length ?? item.context_window ?? item.max_model_len ?? topProvider?.context_length ?? item.inputTokenLimit,
+      item.context_length ??
+        item.context_window ??
+        item.max_model_len ??
+        topProvider?.context_length ??
+        item.inputTokenLimit,
     );
     const maxOutputTokens = asPositiveInt(
       item.max_output_tokens ??
@@ -446,16 +467,19 @@ function parseOpenAiModelList(json: Record<string, unknown> | undefined, format:
     const hasReasoningParam =
       supportedParams.some(
         (p) => typeof p === 'string' && (p === 'reasoning' || p === 'include_reasoning' || p === 'reasoning_effort'),
-      ) ||
-      rawEffortLevels.length > 0;
+      ) || rawEffortLevels.length > 0;
     const hasImageInput =
       inputModalities.some((m) => typeof m === 'string' && m.toLowerCase() === 'image') ||
       modality.includes('image') ||
       item.supports_vision === true;
 
+    const outputModalityStrings = outputModalities.filter(
+      (m): m is string => typeof m === 'string' && m.trim().length > 0,
+    );
     const isNonChatType =
-      Boolean(itemType && !['chat', 'language', 'text', 'llm'].includes(itemType)) ||
-      (outputModalities.length > 0 && !outputModalities.some((m) => typeof m === 'string' && m.toLowerCase() === 'text'));
+      Boolean(itemType && NON_CHAT_TYPE_RE.test(itemType)) ||
+      (outputModalityStrings.length > 0 &&
+        !outputModalityStrings.some((m) => /(?:^|[/\s_-])(?:text|chat)(?:$|[/\s_-])/i.test(m.trim())));
 
     const rawDisplayName =
       typeof item.display_name === 'string' && item.display_name.trim()
@@ -498,7 +522,9 @@ function parseGeminiModelList(json: Record<string, unknown> | undefined): Discov
     const maxOutputTokens = asPositiveInt(item.outputTokenLimit);
     results.push({
       id,
-      ...(typeof item.displayName === 'string' && item.displayName.trim() ? { displayName: item.displayName.trim() } : {}),
+      ...(typeof item.displayName === 'string' && item.displayName.trim()
+        ? { displayName: item.displayName.trim() }
+        : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       supportsThinking: isThinkingModelCandidate(id, 'google'),
@@ -777,9 +803,7 @@ export async function discoverProviderModels(options: DiscoverModelsOptions): Pr
   const modelsBase = cleanBase.replace(ENDPOINT_SUFFIX_RE, '');
   const sanitizedCleanBase = sanitizeUrlForDisplay(modelsBase);
   const baseCandidates: string[] = [modelsBase];
-  const alternateBase = modelsBase.endsWith('/v1')
-    ? modelsBase.slice(0, -3).replace(/\/+$/, '')
-    : `${modelsBase}/v1`;
+  const alternateBase = modelsBase.endsWith('/v1') ? modelsBase.slice(0, -3).replace(/\/+$/, '') : `${modelsBase}/v1`;
   if (alternateBase && alternateBase !== modelsBase) {
     baseCandidates.push(alternateBase);
   }
