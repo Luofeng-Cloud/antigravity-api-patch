@@ -49,9 +49,17 @@ export function nativeCheckpointConfig(model: CustomModelConfig): NativeCheckpoi
   const cap = detectModelCapabilities(model);
   // The manager can list old hand-edited files before a save validates them.
   // Do not turn malformed capability values into an active native override.
-  if (!Number.isSafeInteger(cap.maxTokens) || !Number.isSafeInteger(cap.maxOutputTokens) ||
-      cap.maxOutputTokens <= 0 || cap.maxTokens <= cap.maxOutputTokens) return undefined;
-  if (model.compactionReasoningEffort && ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(model.compactionReasoningEffort)) {
+  if (
+    !Number.isSafeInteger(cap.maxTokens) ||
+    !Number.isSafeInteger(cap.maxOutputTokens) ||
+    cap.maxOutputTokens <= 0 ||
+    cap.maxTokens <= cap.maxOutputTokens
+  )
+    return undefined;
+  if (
+    model.compactionReasoningEffort &&
+    ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(model.compactionReasoningEffort)
+  ) {
     config.useLastPlannerModel = true;
     // The native default is an 8192-token summary. Its validator rejects a
     // checkpoint config if the selected custom model cannot emit that much.
@@ -60,11 +68,17 @@ export function nativeCheckpointConfig(model: CustomModelConfig): NativeCheckpoi
   const percent = model.compactionThresholdPercent;
   if (percent !== undefined) {
     const maxTokenLimit = cap.maxTokens - cap.maxOutputTokens - COMPACTION_TOKEN_RESERVE;
-    const tokenThreshold = Math.min(Math.floor(cap.maxTokens * percent / 100), maxTokenLimit);
+    const tokenThreshold = Math.min(Math.floor((cap.maxTokens * percent) / 100), maxTokenLimit);
     // Validation rejects unusable limits. Older hand-edited files fail closed.
-    if (Number.isSafeInteger(percent) && percent >= 10 && percent <= 90 &&
-        Number.isSafeInteger(model.contextWindow) && Number.isSafeInteger(tokenThreshold) && tokenThreshold >= 1024 &&
-        maxTokenLimit >= NATIVE_DEFAULT_CHECKPOINT_THRESHOLD) {
+    if (
+      Number.isSafeInteger(percent) &&
+      percent >= 10 &&
+      percent <= 90 &&
+      Number.isSafeInteger(model.contextWindow) &&
+      Number.isSafeInteger(tokenThreshold) &&
+      tokenThreshold >= 1024 &&
+      maxTokenLimit >= NATIVE_DEFAULT_CHECKPOINT_THRESHOLD
+    ) {
       config.maxTokenLimit = maxTokenLimit;
       // Native IDE independently checks new tokens since the last checkpoint
       // and total input against these fields. Leaving the old 50k threshold
@@ -93,8 +107,8 @@ export function nativeModelExperiments(model: CustomModelConfig) {
 export function nativeCatalogCapabilities(model: CustomModelConfig): ModelCapabilities {
   const cap = detectModelCapabilities(model);
   const checkpoint = nativeCheckpointConfig(model);
-  if (checkpoint?.tokenThreshold === undefined ||
-      checkpoint.maxTokenLimit! < NATIVE_DEFAULT_CHECKPOINT_THRESHOLD) return cap;
+  if (checkpoint?.tokenThreshold === undefined || checkpoint.maxTokenLimit! < NATIVE_DEFAULT_CHECKPOINT_THRESHOLD)
+    return cap;
   return {
     ...cap,
     maxTokens: Math.max(cap.maxTokens, NATIVE_DEFAULT_CHECKPOINT_THRESHOLD + Math.max(40_000, cap.maxOutputTokens)),
@@ -104,7 +118,7 @@ export function nativeCatalogCapabilities(model: CustomModelConfig): ModelCapabi
 // ─── Detection ────────────────────────────────────────────────────────────
 
 const THINKING_PATTERN =
-  /thinking|reasoning|reasoner|o1|o3|r1|(?:opus|sonnet|claude|haiku)-[4-9]|fable|3-7|4-7|5-5|3\.7|4\.7|5\.5|gemini-(?:2\.5|3|4)|argon|carbon|hydrogen|neon|mimo-v2|nemotron-3|qwq|kimi-k[23]|glm-5|gpt-5|deepseek-v4/i;
+  /thinking|reasoning|reasoner|o1|o3|r1|(?:opus|sonnet|claude|haiku)-[4-9]|fable|3-7|4-7|5-5|3\.7|4\.7|5\.5|gemini-(?:2\.5|3|4)|argon|carbon|helium|hydrogen|neon|mimo-v2|nemotron-3|qwq|kimi-k[23]|glm-5|gpt-5|deepseek-v4/i;
 const DEEPSEEK_PATTERN = /deepseek/i;
 const CLAUDE_PATTERN = /claude|opus|sonnet/i;
 const CLAUDE_THINKING_PATTERN = /(?:opus|sonnet|claude|haiku)-[4-9]|fable|claude-3-5|claude-3-7/i;

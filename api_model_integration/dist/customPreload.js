@@ -91,7 +91,7 @@ const MENDEL_POLLER_CAPTURE_SCRIPT = `(function () {
       var OrigWS = window.WebSocket;
       var DEFAULT_ORCH_ROLES = {
         orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
-        executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5']
+        executors: ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5']
       };
       var EXTRA_ORCH_ROLES = {
         orchestrators: [
@@ -101,7 +101,7 @@ const MENDEL_POLLER_CAPTURE_SCRIPT = `(function () {
           'gemini-helium',
           'gemini-helium-tiered'
         ],
-        executors: ['gemini-4-carbon', 'claude-opus-5-5', 'gemini-4-hydrogen-tiered']
+        executors: ['gemini-4-carbon', 'claude-opus-5-5', 'gemini-4-hydrogen-tiered', 'gemini-helium-tiered']
       };
       var isLoopbackConnectWs = function (rawUrl) {
         try {

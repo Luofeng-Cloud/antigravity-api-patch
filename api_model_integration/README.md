@@ -23,7 +23,7 @@
 - **Visual Settings Management**: Accordion provider credentials/base URL setup, multi-protocol model discovery (OpenAI `/models`, Anthropic `/v1/models`, Gemini `/v1beta/models`, Ollama `/api/tags`, Vertex Express fallback), model search/checklists, thinking-level toggles, and inline model renaming in [`src/customPreload.ts`](src/customPreload.ts).
 - **Unified 5-Level Reasoning Effort Router**: Keeps `Low / Medium / High / XHigh / Max` independent with native `>` submenu grouping (`>= 2` levels), smart provider clamping & wire-shape adaptation (`src/hermes/reasoningPolicy.ts`), and automatic HTTP `400/422` downgrade + runtime caching in [`src/proxy/customRequest.ts`](src/proxy/customRequest.ts).
 - **Protocol Translation & Antigravity Hardening**: Translates OpenAI, Anthropic, and Google Gemini protocols, preserves/recovers `thoughtSignature`, supports Gemini 4 multi-hop `continuationToken` Long Decode, handles `MAX_TOKENS` / `SAFETY` gracefully, and protects loopback/origin boundaries.
-- **Optional Frosted UI Theme Patch**: Live metrics pill, i18n, and preset theme daemon under [`theme-patch/`](theme-patch/README.md).
+- **Optional Frosted UI Theme Patch**: Live metrics pill and preset theme daemon synced to native `html[lang]` under [`theme-patch/`](theme-patch/README.md).
 
 ## Documentation
 
@@ -37,7 +37,7 @@
 
 ## Run from Source
 
-Requires **Node.js 22.12.0+** and a supported standalone **Antigravity Desktop** installation (`2.33.0`–`2.43.0` verified). Always close Antigravity before deploying or restoring.
+Requires **Node.js 22.12.0+** and a supported standalone **Antigravity Desktop** installation (`2.33.0`–`2.43.1` verified). Always close Antigravity before deploying or restoring.
 
 ```sh
 npm ci --ignore-scripts

@@ -5,7 +5,6 @@
   "darkPreset": "native",
   "contextLimit": 512000,
   "modules": {
-    "i18n": true,
     "metrics": true,
     "composerFocusBorder": true,
     "deadlockHealer": true,

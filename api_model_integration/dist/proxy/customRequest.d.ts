@@ -2,6 +2,7 @@ import * as http from 'http';
 import type { CustomModel } from '../proxy';
 import { GeminiBody } from './requestOptions';
 import { subagentRouting } from './subagentRouting';
+export declare const DEFAULT_CUSTOM_REQUEST_TIMEOUT_MS = 300000;
 export declare function clearCompatibilityCache(): void;
 export declare function getProxyMetrics(): {
     circuits: {

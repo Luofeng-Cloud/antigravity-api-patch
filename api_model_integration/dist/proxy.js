@@ -41,6 +41,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.LARGE_GOOGLE_REQUEST_WARN_BYTES = exports.DEFAULT_GOOGLE_GENERATION_IDLE_TIMEOUT_MS = exports.GOOGLE_METADATA_TIMEOUT_MS = void 0;
 exports.markLocalCatalogFastRefresh = markLocalCatalogFastRefresh;
 exports.setLanguageServerPortResolver = setLanguageServerPortResolver;
 exports.getDataDirectory = getDataDirectory;
@@ -49,6 +50,7 @@ exports.loadCustomModels = loadCustomModels;
 exports.classifyCloudCodeSignatureError = classifyCloudCodeSignatureError;
 exports.rewriteAnthropicThinkingSignatures = rewriteAnthropicThinkingSignatures;
 exports.ensureCloudCodeFunctionCallSignatures = ensureCloudCodeFunctionCallSignatures;
+exports.resolveGoogleProxyTimeoutMs = resolveGoogleProxyTimeoutMs;
 exports.startProxy = startProxy;
 exports.stopProxy = stopProxy;
 exports.getProxyPort = getProxyPort;
@@ -1118,6 +1120,21 @@ function rewriteCloudCodeThoughtSignatures(reqBody) {
     }
 }
 const MAX_BUFFERED_RESPONSE_BYTES = 16 * 1024 * 1024;
+exports.GOOGLE_METADATA_TIMEOUT_MS = 120000;
+exports.DEFAULT_GOOGLE_GENERATION_IDLE_TIMEOUT_MS = 300000;
+exports.LARGE_GOOGLE_REQUEST_WARN_BYTES = 20 * 1024 * 1024;
+function resolveGoogleProxyTimeoutMs(isGeneration, env = typeof process !== 'undefined' ? process.env : undefined) {
+    if (!isGeneration)
+        return exports.GOOGLE_METADATA_TIMEOUT_MS;
+    const raw = env?.ANTIGRAVITY_GOOGLE_GENERATION_IDLE_TIMEOUT_MS?.trim();
+    if (raw) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed >= 50) {
+            return Math.floor(parsed);
+        }
+    }
+    return exports.DEFAULT_GOOGLE_GENERATION_IDLE_TIMEOUT_MS;
+}
 function decompressBoundedBody(body, contentEncoding) {
     // Keep zlib lazy so minimal VM test harnesses without `zlib` can still load proxy.ts.
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
@@ -1166,7 +1183,15 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin, ret
     headers['host'] = parsedUrl.host;
     // Incoming request bodies have already been buffered and decoded by Node.
     // Never replay their chunked wire framing together with a content length.
-    headers['content-length'] = String(reqBody.length);
+    const reqBodyBytes = reqBody.length;
+    headers['content-length'] = String(reqBodyBytes);
+    if (isGeneration &&
+        !retriedSignatureSentinel &&
+        !retriedTransport &&
+        reqBodyBytes >= exports.LARGE_GOOGLE_REQUEST_WARN_BYTES) {
+        const bodyMb = (reqBodyBytes / (1024 * 1024)).toFixed(1);
+        electron_log_1.default.warn(`[Proxy] Large Google generation request body (${bodyMb} MB) for ${redactUrlForLog(req.url)}; inline media in conversation history can delay first-byte response or trigger upstream resets`);
+    }
     const shouldBufferAndModify = isCloudCodeUrl && !isGeneration;
     if (shouldBufferAndModify) {
         delete headers['accept-encoding'];
@@ -1374,11 +1399,16 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin, ret
         }
         failForwarding(502, 'Proxy forwarding failed: ' + err.message);
     });
-    // Gemini 4 high thinking can take over a minute before the first byte arrives;
-    // the 60s idle limit killed those streams mid-flight (socket hang up). Match the
-    // custom request pipeline's 120s default instead.
-    proxyReq.setTimeout(120000, () => {
-        electron_log_1.default.error('[Proxy] Google proxy request timed out after 120s');
+    const proxyTimeoutMs = resolveGoogleProxyTimeoutMs(isGeneration);
+    // Generation streams with large context, inline media, or XHigh thinking can take over
+    // two minutes before the first byte arrives; keep metadata calls at 120s while giving
+    // generation streams a 300s idle window (active SSE chunks reset this socket timeout so
+    // healthy long-thinking turns never time out mid-flight).
+    proxyReq.setTimeout(proxyTimeoutMs, () => {
+        const phase = responseReceived ? 'mid-stream' : 'before-headers';
+        const bodyMb = (reqBodyBytes / (1024 * 1024)).toFixed(2);
+        const timeoutLabel = proxyTimeoutMs % 1000 === 0 ? `${proxyTimeoutMs / 1000}s` : `${proxyTimeoutMs}ms`;
+        electron_log_1.default.error(`[Proxy] Google proxy request timed out after ${timeoutLabel} (phase=${phase}, bodyMB=${bodyMb}, url=${redactUrlForLog(req.url)})`);
         if (nativeResponse)
             nativeResponse.destroy(new Error('Google API request timed out'));
         else

@@ -1205,31 +1205,6 @@ html[data-ag-active-native="true"][data-ag-theme-mode] body #ag-live-metrics-too
   color: #0A0A0A !important;
 }
 
-.ag-tt-lang-btn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  height: 21px;
-  padding: 0 6px;
-  border-radius: 6px;
-  background-color: rgba(0, 0, 0, 0.045);
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  font-size: 10px !important;
-  font-weight: 600 !important;
-  line-height: 1 !important;
-  color: #57534E !important;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-
-.ag-tt-lang-btn:hover {
-  color: #0A0A0A !important;
-  background-color: rgba(0, 0, 0, 0.085);
-}
-
 html:not([data-ag-theme-mode="dark"]) body:not(.dark):not(.theme-dark):not(.dark-theme) .ag-tt-mode-btn[data-ag-set-theme-mode="light"] {
   background-color: rgba(0, 0, 0, 0.085) !important;
   color: #0A0A0C !important;
@@ -1481,48 +1456,6 @@ html[data-ag-active-ios] .ag-settings-glass-row.ag-ios27-only {
   white-space: nowrap;
 }
 
-.ag-settings-lang-switch,
-.ag-lang-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2.5px;
-  border-radius: 9999px;
-  margin-left: auto;
-  margin-right: 6px;
-  flex-shrink: 0;
-  background-color: rgba(0, 0, 0, 0.06);
-  border: 1px solid rgba(0, 0, 0, 0.12);
-}
-
-.ag-lang-seg-btn {
-  appearance: none;
-  border: none;
-  background: transparent;
-  padding: 3px 9px;
-  min-width: 28px;
-  border-radius: 9999px;
-  font-size: 11px !important;
-  font-weight: 500 !important;
-  line-height: 18px !important;
-  color: #57534E !important;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.ag-lang-seg-btn:hover {
-  color: #0A0A0A !important;
-}
-
-html[data-ag-i18n="zh"] .ag-lang-seg-btn[data-ag-set-i18n="true"],
-html[data-ag-i18n="en"] .ag-lang-seg-btn[data-ag-set-i18n="false"] {
-  background-color: var(--primary, #D97757) !important;
-  color: var(--primary-foreground, #FFFFFF) !important;
-  font-weight: 600 !important;
-  box-shadow: none !important;
-}
-
 #ag-live-metrics-tooltip .ag-tt-sec {
   margin-top: 8px;
 }
@@ -1674,30 +1607,22 @@ html:not([data-ag-theme-mode="dark"])[data-ag-preset="ice-blue"] body:not(.dark)
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-mode-switch,
-:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-preset-group,
-:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-lang-btn,
-:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-lang-seg {
+:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-preset-group {
   background-color: rgba(226, 232, 240, 0.08);
   border-color: rgba(226, 232, 240, 0.16);
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-mode-btn,
-:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-preset-btn,
-:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-lang-btn,
-:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-lang-seg-btn {
+:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-preset-btn {
   color: #94A3B8 !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-mode-btn:hover,
-:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-preset-btn:hover,
-:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-lang-btn:hover,
-:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-lang-seg-btn:hover {
+:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark, body.dark-theme) .ag-tt-preset-btn:hover {
   color: #FFFFFF !important;
 }
 
-:is(html[data-ag-theme-mode="dark"]:is([data-ag-dark-preset="dark-blue"], :not([data-ag-dark-preset])) body, html:is([data-ag-dark-preset="dark-blue"], :not([data-ag-dark-preset])) body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-preset-btn[data-ag-set-dark-preset="dark-blue"],
-:is(html[data-ag-theme-mode="dark"][data-ag-i18n="zh"]:is([data-ag-dark-preset="dark-blue"], :not([data-ag-dark-preset])) body, html[data-ag-i18n="zh"]:is([data-ag-dark-preset="dark-blue"], :not([data-ag-dark-preset])) body:is(.dark, .theme-dark, .dark-theme)) .ag-lang-seg-btn[data-ag-set-i18n="true"],
-:is(html[data-ag-theme-mode="dark"][data-ag-i18n="en"]:is([data-ag-dark-preset="dark-blue"], :not([data-ag-dark-preset])) body, html[data-ag-i18n="en"]:is([data-ag-dark-preset="dark-blue"], :not([data-ag-dark-preset])) body:is(.dark, .theme-dark, .dark-theme)) .ag-lang-seg-btn[data-ag-set-i18n="false"] {
+:is(html[data-ag-theme-mode="dark"]:is([data-ag-dark-preset="dark-blue"], :not([data-ag-dark-preset])) body, html:is([data-ag-dark-preset="dark-blue"], :not([data-ag-dark-preset])) body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-preset-btn[data-ag-set-dark-preset="dark-blue"] {
   background-color: var(--primary, #2F71E3) !important;
   color: var(--primary-foreground, #FFFFFF) !important;
   font-weight: 600 !important;
@@ -1777,30 +1702,22 @@ html:not([data-ag-theme-mode="dark"])[data-ag-preset="ice-blue"] body:not(.dark)
 }
 
 :is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-mode-switch,
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-preset-group,
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-lang-btn,
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-lang-seg {
+:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-preset-group {
   background-color: rgba(255, 255, 255, 0.08);
   border-color: rgba(255, 255, 255, 0.16);
 }
 
 :is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-mode-btn,
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-preset-btn,
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-lang-btn,
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-lang-seg-btn {
+:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-preset-btn {
   color: #A1A1AA !important;
 }
 
 :is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-mode-btn:hover,
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-preset-btn:hover,
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-lang-btn:hover,
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-lang-seg-btn:hover {
+:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-preset-btn:hover {
   color: #FFFFFF !important;
 }
 
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-preset-btn[data-ag-set-dark-preset="dark-gray"],
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"][data-ag-i18n="zh"] body, html[data-ag-dark-preset="dark-gray"][data-ag-i18n="zh"] body:is(.dark, .theme-dark, .dark-theme)) .ag-lang-seg-btn[data-ag-set-i18n="true"],
-:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"][data-ag-i18n="en"] body, html[data-ag-dark-preset="dark-gray"][data-ag-i18n="en"] body:is(.dark, .theme-dark, .dark-theme)) .ag-lang-seg-btn[data-ag-set-i18n="false"] {
+:is(html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"] body, html[data-ag-dark-preset="dark-gray"] body:is(.dark, .theme-dark, .dark-theme)) .ag-tt-preset-btn[data-ag-set-dark-preset="dark-gray"] {
   background-color: #E4E4E7 !important;
   color: #111113 !important;
   font-weight: 600 !important;
@@ -1880,31 +1797,23 @@ html[data-ag-active-native="true"][data-ag-theme-mode="dark"] body #ag-live-metr
 }
 
 html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-mode-switch,
-html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-preset-group,
-html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-lang-btn,
-html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-lang-seg {
+html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-preset-group {
   background-color: var(--muted, rgba(128, 128, 128, 0.14)) !important;
   border-color: var(--border, rgba(128, 128, 128, 0.22)) !important;
 }
 
 html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-mode-btn,
-html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-preset-btn,
-html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-lang-btn,
-html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-lang-seg-btn {
+html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-preset-btn {
   color: var(--muted-foreground, var(--foreground)) !important;
 }
 
 html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-mode-btn:hover,
-html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-preset-btn:hover,
-html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-lang-btn:hover,
-html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-lang-seg-btn:hover {
+html[data-ag-active-native="true"][data-ag-theme-mode] body .ag-tt-preset-btn:hover {
   color: var(--foreground) !important;
 }
 
 html[data-ag-active-native="true"][data-ag-theme-mode="light"][data-ag-preset="native"] body .ag-tt-preset-btn[data-ag-set-preset="native"],
-html[data-ag-active-native="true"][data-ag-theme-mode="dark"][data-ag-dark-preset="native"] body .ag-tt-preset-btn[data-ag-set-dark-preset="native"],
-html[data-ag-active-native="true"][data-ag-theme-mode][data-ag-i18n="zh"] body .ag-lang-seg-btn[data-ag-set-i18n="true"],
-html[data-ag-active-native="true"][data-ag-theme-mode][data-ag-i18n="en"] body .ag-lang-seg-btn[data-ag-set-i18n="false"] {
+html[data-ag-active-native="true"][data-ag-theme-mode="dark"][data-ag-dark-preset="native"] body .ag-tt-preset-btn[data-ag-set-dark-preset="native"] {
   background-color: var(--foreground) !important;
   color: var(--background) !important;
   font-weight: 600 !important;
@@ -2358,8 +2267,6 @@ html[data-ag-active-ios] .agy-overlay-item {
 /* UISegmentedControl styling for switchers & native tablists */
 html[data-ag-active-ios] body .ag-tt-mode-switch,
 html[data-ag-active-ios] body .ag-tt-preset-group,
-html[data-ag-active-ios] body .ag-tt-lang-btn,
-html[data-ag-active-ios] body .ag-lang-seg,
 html[data-ag-active-ios] [role="tablist"] {
   border-radius: 9999px !important;
   padding: 2.5px !important;
@@ -2367,14 +2274,8 @@ html[data-ag-active-ios] [role="tablist"] {
   border: 0.5px solid var(--ag-ios-seg-border) !important;
 }
 
-html[data-ag-active-ios] body .ag-tt-lang-btn {
-  padding: 0 7px !important;
-}
-
 html[data-ag-active-ios] body .ag-tt-mode-btn,
 html[data-ag-active-ios] body .ag-tt-preset-btn,
-html[data-ag-active-ios] body .ag-tt-lang-btn,
-html[data-ag-active-ios] body .ag-lang-seg-btn,
 html[data-ag-active-ios] [role="tab"] {
   border-radius: 9999px !important;
   color: var(--muted-foreground) !important;
@@ -2382,9 +2283,7 @@ html[data-ag-active-ios] [role="tab"] {
 }
 
 html[data-ag-active-ios] body .ag-tt-mode-btn:hover,
-html[data-ag-active-ios] body .ag-tt-preset-btn:hover,
-html[data-ag-active-ios] body .ag-tt-lang-btn:hover,
-html[data-ag-active-ios] body .ag-lang-seg-btn:hover {
+html[data-ag-active-ios] body .ag-tt-preset-btn:hover {
   color: var(--foreground) !important;
 }
 
@@ -3045,27 +2944,21 @@ html[data-ag-active-ios] body #ag-live-metrics-tooltip {
 }
 
 /* ios27 Selected Preset Capsule (High-Contrast Refined Capsule) */
-html[data-ag-active-ios="27"][data-ag-theme-mode="light"]:not([data-ag-ios-tinted="true"]) body .ag-tt-preset-btn[data-ag-set-preset="ios-27-mono"],
-html[data-ag-active-ios="27"][data-ag-theme-mode="light"]:not([data-ag-ios-tinted="true"])[data-ag-i18n="zh"] body .ag-lang-seg-btn[data-ag-set-i18n="true"],
-html[data-ag-active-ios="27"][data-ag-theme-mode="light"]:not([data-ag-ios-tinted="true"])[data-ag-i18n="en"] body .ag-lang-seg-btn[data-ag-set-i18n="false"] {
+html[data-ag-active-ios="27"][data-ag-theme-mode="light"]:not([data-ag-ios-tinted="true"]) body .ag-tt-preset-btn[data-ag-set-preset="ios-27-mono"] {
   background-color: #111113 !important;
   color: #FFFFFF !important;
   font-weight: 600 !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 8px rgba(9, 9, 11, 0.25) !important;
 }
 
-html[data-ag-active-ios="27"][data-ag-theme-mode="dark"]:not([data-ag-ios-tinted="true"]) body .ag-tt-preset-btn[data-ag-set-dark-preset="ios-27-mono"],
-html[data-ag-active-ios="27"][data-ag-theme-mode="dark"]:not([data-ag-ios-tinted="true"])[data-ag-i18n="zh"] body .ag-lang-seg-btn[data-ag-set-i18n="true"],
-html[data-ag-active-ios="27"][data-ag-theme-mode="dark"]:not([data-ag-ios-tinted="true"])[data-ag-i18n="en"] body .ag-lang-seg-btn[data-ag-set-i18n="false"] {
+html[data-ag-active-ios="27"][data-ag-theme-mode="dark"]:not([data-ag-ios-tinted="true"]) body .ag-tt-preset-btn[data-ag-set-dark-preset="ios-27-mono"] {
   background-color: rgba(255, 255, 255, 0.22) !important;
   color: #FFFFFF !important;
   font-weight: 600 !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 2px 10px rgba(0, 0, 0, 0.48) !important;
 }
 
-html[data-ag-active-ios="27"][data-ag-ios-tinted="true"] body :is(.ag-tt-preset-btn[data-ag-set-preset="ios-27-mono"], .ag-tt-preset-btn[data-ag-set-dark-preset="ios-27-mono"]),
-html[data-ag-active-ios="27"][data-ag-ios-tinted="true"][data-ag-i18n="zh"] body .ag-lang-seg-btn[data-ag-set-i18n="true"],
-html[data-ag-active-ios="27"][data-ag-ios-tinted="true"][data-ag-i18n="en"] body .ag-lang-seg-btn[data-ag-set-i18n="false"] {
+html[data-ag-active-ios="27"][data-ag-ios-tinted="true"] body :is(.ag-tt-preset-btn[data-ag-set-preset="ios-27-mono"], .ag-tt-preset-btn[data-ag-set-dark-preset="ios-27-mono"]) {
   background-color: var(--primary) !important;
   color: var(--primary-foreground) !important;
   font-weight: 600 !important;

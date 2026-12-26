@@ -154,7 +154,6 @@ let activeConfig = {
   iosTintStrength: 20,
   contextLimit: 512000,
   modules: {
-    i18n: true,
     metrics: true,
     composerFocusBorder: true,
     deadlockHealer: true,
@@ -187,23 +186,9 @@ function getFileMtimeSig(filePath) {
   }
 }
 
-function normalizeOverrideDict(rawObj) {
-  if (!rawObj || typeof rawObj !== 'object') return {};
-  const source = rawObj.exact && typeof rawObj.exact === 'object' ? rawObj.exact : rawObj;
-  const clean = {};
-  for (const [k, v] of Object.entries(source)) {
-    if (k.startsWith('_')) continue;
-    if (typeof v === 'string') {
-      clean[k] = v;
-    }
-  }
-  return clean;
-}
-
 function rebuildBundleIfNeeded() {
   const coreFiles = [
     path.join(CORE_DIR, 'theme.css'),
-    path.join(CORE_DIR, 'i18n.json'),
     path.join(CORE_DIR, 'runtime.js')
   ];
   const userFiles = SAFE_MODE
@@ -211,7 +196,6 @@ function rebuildBundleIfNeeded() {
     : [
         path.join(USER_DIR, 'config.json'),
         path.join(USER_DIR, 'custom.css'),
-        path.join(USER_DIR, 'i18n.override.json'),
         path.join(USER_DIR, 'custom.js')
       ];
 
@@ -310,7 +294,6 @@ function rebuildBundleIfNeeded() {
   }
   const modules = Object.assign(
     {
-      i18n: true,
       metrics: true,
       composerFocusBorder: true,
       deadlockHealer: true,
@@ -320,6 +303,7 @@ function rebuildBundleIfNeeded() {
     },
     rawModules
   );
+  delete modules.i18n;
   if (!DatabaseSync) {
     modules.metrics = false;
   }
@@ -340,11 +324,9 @@ function rebuildBundleIfNeeded() {
   }
   if (
     typeof normalizedSelectors.excludeI18n === 'string' &&
-    normalizedSelectors.excludeI18n.trim() &&
-    !normalizedSelectors.excludeI18n.includes('.monaco-editor')
+    normalizedSelectors.excludeI18n.trim()
   ) {
-    normalizedSelectors.excludeI18n +=
-      ', .monaco-editor, .monaco-diff-editor, .xterm, [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [class*="onyx-key"]';
+    delete normalizedSelectors.excludeI18n;
   }
 
   const pricing = !SAFE_MODE && userCfg.pricing && typeof userCfg.pricing === 'object' ? userCfg.pricing : {};
@@ -371,11 +353,6 @@ function rebuildBundleIfNeeded() {
   const baseCss = readTextSafe(path.join(CORE_DIR, 'theme.css'), '');
   const customCss = !SAFE_MODE && modules.customCss ? readTextSafe(path.join(USER_DIR, 'custom.css'), '') : '';
 
-  const baseDict = readJsonSafe(path.join(CORE_DIR, 'i18n.json'), {});
-  const rawOverrideDict = !SAFE_MODE ? readJsonSafe(path.join(USER_DIR, 'i18n.override.json'), {}) : {};
-  const overrideDict = normalizeOverrideDict(rawOverrideDict);
-  const mergedDict = Object.assign({}, baseDict, overrideDict);
-
   const customJs = !SAFE_MODE && modules.customJs ? readTextSafe(path.join(USER_DIR, 'custom.js'), '') : '';
   const runtimeTemplate = readTextSafe(path.join(CORE_DIR, 'runtime.js'), '');
 
@@ -385,7 +362,6 @@ function rebuildBundleIfNeeded() {
     .update(runtimeTemplate)
     .update(baseCss)
     .update(customCss)
-    .update(JSON.stringify(mergedDict))
     .update(customJs)
     .update(
       JSON.stringify({
@@ -417,7 +393,6 @@ function rebuildBundleIfNeeded() {
     cssText: baseCss,
     customCss,
     themeVars,
-    i18nDict: mergedDict,
     modules,
     selectors: activeConfig.selectors,
     config: {
@@ -913,6 +888,8 @@ const DEFAULT_MODEL_PRICING = {
   'argon': { in: 2.0, cache: 0.1, out: 10.0, window: 1048576 },
   'gemini-4-carbon': { in: 1.25, cache: 0.1, out: 5.0, window: 1048576 },
   'carbon': { in: 1.25, cache: 0.1, out: 5.0, window: 1048576 },
+  'gemini-helium': { in: 0.5, cache: 0.05, out: 3.0, window: 1048576 },
+  'helium': { in: 0.5, cache: 0.05, out: 3.0, window: 1048576 },
   'gemini-4-hydrogen': { in: 1.25, cache: 0.1, out: 5.0, window: 1048576 },
   'hydrogen': { in: 1.25, cache: 0.1, out: 5.0, window: 1048576 },
   'gemini-3.8-flash': { in: 0.5, cache: 0.05, out: 3.0, window: 1048576 },
@@ -1233,15 +1210,11 @@ function buildTooltipHeaderHtml(healthDotClass, rawModelLabel, priceTitle, model
   const iceLbl = isZh ? '冰蓝' : 'Ice';
   const grayLbl = isZh ? '炭灰' : 'Gray';
   const blueLbl = isZh ? '深蓝' : 'Blue';
-  const langTitle = isZh ? '切换为原版英文界面 (English)' : '切换为简体中文界面 (Chinese)';
-  const langText = isZh ? '中' : 'EN';
   const modeToggleHtml = `<span class="ag-tt-mode-switch" role="group" aria-label="${modeAria}"><button type="button" class="ag-tt-mode-btn" data-ag-set-theme-mode="light" title="${lightTitle}" aria-label="${lightTitle}"><svg viewBox="0 -960 960 960" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M565-395q35-35 35-85t-35-85t-85-35t-85,35t-35,85t35,85t85,35t85-35ZM352.54-352.54Q300-405.08 300-480t52.54-127.46T480-660t127.46,52.54T660-480T607.46-352.54T480-300T352.54-352.54ZM200-450H50v-60H200v60Zm710,0H760v-60H910v60ZM450-760V-910h60v150H450Zm0,710V-200h60V-50H450ZM262.92-656.92l-93.69-90.46l42.38-44.38l90.23,92.69l-38.92,42.15ZM748.38-168.23l-90.85-93.31l39.54-41.54l93.69,90.46l-42.38,44.38ZM656.92-697.08l90.46-93.69l44.38,42.38l-92.69,90.23l-42.15-38.92ZM168.23-211.62l93.31-90.85l40.77,39.54l-90.08,94.08l-44-42.77ZM480-480Z"/></svg></button><button type="button" class="ag-tt-mode-btn" data-ag-set-theme-mode="dark" title="${darkTitle}" aria-label="${darkTitle}"><svg viewBox="0 -960 960 960" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M481.15-140q-141.67,0-240.83-99.17T141.16-480q0-135.77 92.11-232.88T458.84-818.08q8.61,0 16.92,0.62t16.31,1.85Q461.46-787 443.31-746.46T425.15-660q0,98.33 68.83,167.17T661.15-424q46.54,0 86.77-18.15t68.46-48.77q1.23,8 1.85,16.31t0.62,16.92q-7.69,133.46-104.81,225.57T481.15-140Zm0-60q88,0 158-48.5t102-126.5q-20,5-40,8t-40,3q-123,0-209.5-86.5T365.15-660q0-20 3-40t8-40q-78,32-126.5,102t-48.5,158q0,116 82,198t198,82Zm-10-270Z"/></svg></button></span>`;
-  const langToggleHtml = `<button type="button" class="ag-tt-lang-btn" data-ag-toggle-i18n="1" title="${langTitle}" aria-label="${langTitle}">${langText}</button>`;
-  return `<div class="ag-tt-hdr"><span class="ag-tt-badge" title="${escapeHtml(rawModelLabel + ' · ' + priceTitle)}"><span class="ag-status-dot ${healthDotClass}"></span>${escapeHtml(modelLabel)}</span><span class="ag-tt-hdr-right"><span class="ag-tt-preset-group ag-preset-light-only"><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="native">${nativeLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="ios-27-mono">ios27</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="warm-paper">${warmLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="ice-blue">${iceLbl}</button></span><span class="ag-tt-preset-group ag-preset-dark-only"><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="native">${nativeLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="ios-27-mono">ios27</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="dark-gray">${grayLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="dark-blue">${blueLbl}</button></span>${modeToggleHtml}${langToggleHtml}</span></div>`;
+  return `<div class="ag-tt-hdr"><span class="ag-tt-badge" title="${escapeHtml(rawModelLabel + ' · ' + priceTitle)}"><span class="ag-status-dot ${healthDotClass}"></span>${escapeHtml(modelLabel)}</span><span class="ag-tt-hdr-right"><span class="ag-tt-preset-group ag-preset-light-only"><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="native">${nativeLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="ios-27-mono">ios27</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="warm-paper">${warmLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-preset="ice-blue">${iceLbl}</button></span><span class="ag-tt-preset-group ag-preset-dark-only"><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="native">${nativeLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="ios-27-mono">ios27</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="dark-gray">${grayLbl}</button><button type="button" class="ag-tt-preset-btn" data-ag-set-dark-preset="dark-blue">${blueLbl}</button></span>${modeToggleHtml}</span></div>`;
 }
 
-function buildZeroMetricsPayload(cascadeId, conversationsDir, modelHint = '', sig = 'zero') {
-  const isZh = activeConfig.modules?.i18n !== false;
+function buildZeroMetricsPayload(cascadeId, conversationsDir, modelHint = '', sig = 'zero', isZh = true) {
   const contextLimitTokens = activeConfig.contextLimit || 512000;
   const kBase = contextLimitTokens % 1000 === 0 ? 1000 : (contextLimitTokens % 1024 === 0 && contextLimitTokens >= 65536 ? 1024 : 1000);
   const totalK = contextLimitTokens / kBase;
@@ -1347,12 +1320,11 @@ function parseGenMetadataRow(r, stepUuidTs = null) {
   };
 }
 
-function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
+function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '', isZh = true) {
   if (!DatabaseSync) return null;
   if (!cascadeId) return null;
-  const isZh = activeConfig.modules?.i18n !== false;
   if (cascadeId === '__home__' || !/^[0-9a-f-]{36}$/i.test(cascadeId)) {
-    return buildZeroMetricsPayload(cascadeId, conversationsDir, modelHint, 'home');
+    return buildZeroMetricsPayload(cascadeId, conversationsDir, modelHint, 'home', isZh);
   }
   const dbPath = path.join(conversationsDir, `${cascadeId}.db`);
   const sig = getDbSignature(cascadeId, conversationsDir);
@@ -1392,7 +1364,7 @@ function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
       db.close();
       db = null;
       incrementalMetricsMap.delete(dbPath);
-      return buildZeroMetricsPayload(cascadeId, conversationsDir, modelHint, sig);
+      return buildZeroMetricsPayload(cascadeId, conversationsDir, modelHint, sig, isZh);
     }
 
     // 利用 idx_steps_step_type 覆盖索引直接在 SQLite C 引擎内完成聚合计数，0 数组分配
@@ -1532,7 +1504,7 @@ function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
 
     const { validItems: valid, totalIn, totalCache, totalOut, totalThink, totalResp, totalCost, totalSaved, daily } = inc;
     if (valid.length === 0) {
-      return buildZeroMetricsPayload(cascadeId, conversationsDir, modelHint, sig);
+      return buildZeroMetricsPayload(cascadeId, conversationsDir, modelHint, sig, isZh);
     }
 
     const last = valid[valid.length - 1];
@@ -1686,6 +1658,7 @@ function parseConversationMetrics(cascadeId, conversationsDir, modelHint = '') {
 // 5. CDP 目标发现、WebSocket 会话挂载与热更新推送
 // ============================================================================
 const attachedTargets = new Map();
+const skippedNonAgyTargets = new Map();
 
 function readPort(portFile) {
   try {
@@ -1807,6 +1780,7 @@ function attachTarget(target, endpoint) {
       };
 
       let activeModelHint = '';
+      let targetIsZh = true;
 
       const syncMetricsForSession = async (force = false) => {
         if (!DatabaseSync || !activeConfig.modules.metrics || !activeConfig.enabled) return;
@@ -1828,25 +1802,30 @@ function attachTarget(target, endpoint) {
               const box = document.getElementById('antigravity.agentSidePanelInputBox');
               const btn = box ? (box.querySelector('[data-testid="model-selector-trigger"]') || box.querySelector('button[aria-haspopup]')) : null;
               const model = btn ? (btn.textContent || '').trim() : '';
-              return cid + '|' + model;
+              const lang = (document.documentElement.lang || '').toLowerCase();
+              return cid + '|' + model + '|' + lang;
             })()`,
             returnByValue: true
           });
           const detectedRaw = String(evalRes?.result?.result?.value || '');
-          const sepIdx = detectedRaw.indexOf('|');
-          const detectedCid = sepIdx >= 0 ? detectedRaw.slice(0, sepIdx).trim() : detectedRaw.trim();
-          const detectedModel = sepIdx >= 0 ? detectedRaw.slice(sepIdx + 1).trim() : '';
+          const parts = detectedRaw.split('|');
+          const detectedCid = (parts[0] || '').trim();
+          const detectedModel = (parts[1] || '').trim();
+          const detectedLang = (parts.slice(2).join('|') || '').trim().toLowerCase();
           if (detectedCid && (/^[0-9a-f-]{36}$/i.test(detectedCid) || detectedCid === '__home__')) {
             activeCascadeId = detectedCid;
           }
           if (detectedModel) {
             activeModelHint = detectedModel;
           }
+          if (detectedLang) {
+            targetIsZh = detectedLang.startsWith('zh');
+          }
         }
         if (!activeCascadeId) return;
 
         // 先在 Node 本地通过 statSync 检查 .db/.db-wal 签名，未变化则 0 WebSocket 通信直接返回
-        const isZhFlag = activeConfig.modules?.i18n !== false ? 1 : 0;
+        const isZhFlag = targetIsZh ? 1 : 0;
         const sig =
           activeCascadeId === '__home__'
             ? `home|m:${activeModelHint}`
@@ -1854,7 +1833,7 @@ function attachTarget(target, endpoint) {
         const sessionKey = `${activeCascadeId}@${sig}|d:${getLocalDayKey()}|gv:${globalBillVersion}|zh:${isZhFlag}`;
         if (!force && sessionKey === lastPushedHash) return;
 
-        const payload = parseConversationMetrics(activeCascadeId, endpoint.conversationsDir, activeModelHint);
+        const payload = parseConversationMetrics(activeCascadeId, endpoint.conversationsDir, activeModelHint, targetIsZh);
         if (!payload || payload.transientError) {
           if (force && payload?.cachedPayload) {
             await send('Runtime.evaluate', {
@@ -1895,9 +1874,47 @@ function attachTarget(target, endpoint) {
 
       ws.addEventListener('open', async () => {
         try {
-          console.log(`[Daemon] Attached target: ${target.id} (${target.title || 'Untitled'}) [${endpoint.channel}]`);
           await send('Page.enable');
           await send('Runtime.enable');
+          if (!String(target.url || '').startsWith('vscode-file://')) {
+            const probeRes = await send('Runtime.evaluate', {
+              expression: `(() => {
+                const isAgy = Boolean(
+                  location.protocol === 'vscode-file:' ||
+                  document.body?.hasAttribute('data-agy-theme') ||
+                  document.body?.hasAttribute('data-agy-font') ||
+                  document.querySelector('.agy-inset-shell, #antigravity\\\\.agentSidePanelInputBox, .monaco-workbench') ||
+                  window.__agMendelWsPatched
+                );
+                if (!isAgy) {
+                  for (const id of ['ag-theme-base', 'ag-user-theme-vars', 'antigravity-user-custom-style', 'ag-live-metrics-pill', 'ag-live-metrics-tooltip']) {
+                    const el = document.getElementById(id);
+                    if (el) el.remove();
+                  }
+                  const html = document.documentElement;
+                  for (const attr of Array.from(html.attributes)) {
+                    if (attr.name.startsWith('data-ag-')) html.removeAttribute(attr.name);
+                  }
+                }
+                return { ready: document.readyState === 'complete', isAgy };
+              })()`,
+              returnByValue: true
+            });
+            const probe = probeRes?.result?.result?.value;
+            if (!probe?.isAgy) {
+              clearTimeout(attachTimeout);
+              attachedTargets.delete(target.id);
+              if (probe?.ready) {
+                skippedNonAgyTargets.set(target.id, String(target.url || ''));
+              }
+              try {
+                ws.close();
+              } catch {}
+              finishAttach(false);
+              return;
+            }
+          }
+          console.log(`[Daemon] Attached target: ${target.id} (${target.title || 'Untitled'}) [${endpoint.channel}]`);
           await send('Runtime.addBinding', { name: '__agRequestMetrics' });
           await updateNewDocScript();
           const ok = await inject();
@@ -1927,23 +1944,12 @@ function attachTarget(target, endpoint) {
           }
           if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestMetrics') {
             const rawPayload = String(msg.params.payload || '').trim();
-            if (rawPayload.startsWith('i18n:')) {
-              const nextI18n = rawPayload.slice('i18n:'.length).trim() === 'true';
-              syncWriteUserConfig((curCfg) => {
-                if (!curCfg.modules || typeof curCfg.modules !== 'object') {
-                  curCfg.modules = {};
-                }
-                if (curCfg.modules.i18n === nextI18n) return false;
-                curCfg.modules.i18n = nextI18n;
-                return true;
-              });
-              if (activeConfig.modules && typeof activeConfig.modules === 'object') {
-                activeConfig.modules.i18n = nextI18n;
-              }
-              if (!isSyncing) {
-                setTimeout(() => {
-                  sync().catch(() => {});
-                }, 15);
+            if (rawPayload.startsWith('lang:')) {
+              const nextIsZh = rawPayload.slice('lang:'.length).trim().toLowerCase().startsWith('zh');
+              if (targetIsZh !== nextIsZh) {
+                targetIsZh = nextIsZh;
+                lastPushedHash = '';
+                syncMetricsForSession(false);
               }
               return;
             }
@@ -2256,6 +2262,11 @@ async function sync() {
 
       for (const page of pages) {
         activeTargetIds.add(page.id);
+        const skippedUrl = skippedNonAgyTargets.get(page.id);
+        if (skippedUrl !== undefined && skippedUrl === String(page.url || '')) {
+          continue;
+        }
+        skippedNonAgyTargets.delete(page.id);
         if (!attachedTargets.has(page.id)) {
           attachPromises.push(attachTarget(page, endpoint));
         } else {
@@ -2271,6 +2282,12 @@ async function sync() {
 
     if (attachPromises.length > 0) {
       await Promise.allSettled(attachPromises);
+    }
+
+    for (const skippedId of skippedNonAgyTargets.keys()) {
+      if (!activeTargetIds.has(skippedId)) {
+        skippedNonAgyTargets.delete(skippedId);
+      }
     }
 
     // 清理已关闭的目标连接（单次 /json/list 450ms 超时容忍 1 轮抖动，连续 2 轮缺失或非 OPEN 态再断开）

@@ -109,19 +109,19 @@ function catalogDisplayNames(models, upstream = {}) {
     return labels;
 }
 /**
- * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0–2.41.1
+ * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0–2.43.1
  * (`language_server` default Mendel table). Used as the base when upstream
  * `/v1internal:listExperiments` omits an explicit `orchestrator-model-roles` override.
  */
 exports.DEFAULT_NATIVE_ORCHESTRATOR_ROLES = {
     orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
-    executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
+    executors: ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
 };
 /**
  * Additional built-in Antigravity models not included in upstream's default
  * `orchestrator-model-roles` table for each role, appended without reordering
  * existing upstream entries or changing default first choices (`gemini-4-neon` /
- * `gemini-4-hydrogen`).
+ * `gemini-helium`).
  */
 exports.EXTRA_NATIVE_ORCHESTRATOR_ROLES = {
     orchestrators: [
@@ -131,7 +131,7 @@ exports.EXTRA_NATIVE_ORCHESTRATOR_ROLES = {
         'gemini-helium',
         'gemini-helium-tiered',
     ],
-    executors: ['gemini-4-carbon', 'claude-opus-5-5', 'gemini-4-hydrogen-tiered'],
+    executors: ['gemini-4-carbon', 'claude-opus-5-5', 'gemini-4-hydrogen-tiered', 'gemini-helium-tiered'],
 };
 /** Combine extra built-in native role IDs with opted-in custom role IDs (deduplicated). */
 function withBuiltInOrchestratorRoles(customRoles) {

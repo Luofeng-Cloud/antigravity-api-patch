@@ -207,7 +207,7 @@ function forceRefreshLanguageServerModels(
 
 const DEFAULT_RENDERER_ORCHESTRATOR_ROLES: OrchestratorRoleIds = {
   orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
-  executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
+  executors: ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
 };
 
 export function buildRendererRefreshScript(roleIds?: OrchestratorRoleIds): string {

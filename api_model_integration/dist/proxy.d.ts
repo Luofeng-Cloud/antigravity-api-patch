@@ -100,6 +100,10 @@ export declare function rewriteAnthropicThinkingSignatures(payload: Record<strin
  * HTTP 400 `Invalid \`signature\` in \`thinking\` block`.
  */
 export declare function ensureCloudCodeFunctionCallSignatures(reqBody: Buffer): Buffer;
+export declare const GOOGLE_METADATA_TIMEOUT_MS = 120000;
+export declare const DEFAULT_GOOGLE_GENERATION_IDLE_TIMEOUT_MS = 300000;
+export declare const LARGE_GOOGLE_REQUEST_WARN_BYTES: number;
+export declare function resolveGoogleProxyTimeoutMs(isGeneration: boolean, env?: Record<string, string | undefined> | undefined): number;
 export declare function startProxy(options?: ProxyStartOptions): Promise<number>;
 export declare function stopProxy(): Promise<void>;
 export declare function getProxyPort(): number;

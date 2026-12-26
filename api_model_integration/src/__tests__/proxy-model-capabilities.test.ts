@@ -445,9 +445,13 @@ describe('IDE Cloud Code catalog and picker groups', () => {
 });
 
 describe('model capability detection', () => {
-  it('marks hydrogen models as thinking-capable', () => {
+  it('marks hydrogen and helium models as thinking-capable', () => {
     expect(detectModelCapabilities({ name: 'models/x', externalModelName: 'hydrogen' } as never).isThinking).toBe(true);
     expect(detectModelCapabilities({ name: 'models/hydrogen-preview' } as never).isThinking).toBe(true);
+    expect(detectModelCapabilities({ name: 'models/x', externalModelName: 'gemini-helium' } as never).isThinking).toBe(
+      true,
+    );
+    expect(detectModelCapabilities({ name: 'models/helium-preview' } as never).isThinking).toBe(true);
   });
 
   it('populates Antigravity 2.34.0+ groupedModels for multi-level custom models without overwriting native groups', async () => {

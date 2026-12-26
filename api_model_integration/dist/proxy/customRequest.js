@@ -36,7 +36,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.StreamUsageTracker = void 0;
+exports.StreamUsageTracker = exports.DEFAULT_CUSTOM_REQUEST_TIMEOUT_MS = void 0;
 exports.clearCompatibilityCache = clearCompatibilityCache;
 exports.getProxyMetrics = getProxyMetrics;
 exports.stopCustomRequests = stopCustomRequests;
@@ -89,6 +89,7 @@ const hasResponsesSubstantiveItem = (item) => {
     }
     return false;
 };
+exports.DEFAULT_CUSTOM_REQUEST_TIMEOUT_MS = 300000;
 const circuits = new circuitBreaker_1.CircuitBreaker();
 const MAX_COMPAT_CACHE_ENTRIES = 512;
 const endpointCompatCache = new Map();
@@ -547,7 +548,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
     res.once('close', onClose);
     let completed = false;
     let upstreamOutput = false;
-    const deadline = Date.now() + (primary.retryBudgetMs ?? Math.max(primary.timeout ?? 120000, 120000));
+    const deadline = Date.now() +
+        (primary.retryBudgetMs ??
+            Math.max(primary.timeout ?? exports.DEFAULT_CUSTOM_REQUEST_TIMEOUT_MS, exports.DEFAULT_CUSTOM_REQUEST_TIMEOUT_MS));
     let failure = new UpstreamError('No configured model is currently available.', 503);
     let effectiveModel = primary;
     // One-shot recovery: once the upstream rejects replayed thought signatures,
@@ -820,7 +823,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     };
                     const sendUpstreamRequest = async (reqPayload, freshSocket, isContinuationHop = false) => {
                         counts.upstreamAttempts += 1;
-                        const idleTimeoutMs = model.idleTimeout ?? model.timeout ?? 120000;
+                        const idleTimeoutMs = model.idleTimeout ?? model.timeout ?? exports.DEFAULT_CUSTOM_REQUEST_TIMEOUT_MS;
+                        const serializedPayload = JSON.stringify(reqPayload);
                         let activeUpstreamRes;
                         const upstreamRes = await new Promise((resolve, reject) => {
                             request = (url.protocol === 'https:' ? https : http).request(url, {
@@ -834,20 +838,25 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             });
                             request.once('error', reject);
                             request.setTimeout(idleTimeoutMs, () => {
+                                const phase = activeUpstreamRes ? 'mid-stream' : 'before-headers';
+                                const bodyMb = (Buffer.byteLength(serializedPayload, 'utf8') / (1024 * 1024)).toFixed(2);
+                                electron_log_1.default.warn(`[Proxy] Custom model ${model.name} idle timed out after ${idleTimeoutMs}ms (phase=${phase}, bodyMB=${bodyMb})`);
                                 const err = new UpstreamError('Upstream idle timeout.', 504);
                                 activeUpstreamRes?.destroy(err);
                                 request?.destroy(err);
                             });
                             const totalTimeoutMs = isContinuationHop
-                                ? (model.timeout ?? 120000)
-                                : Math.min(model.timeout ?? 120000, Math.max(1, deadline - Date.now()));
+                                ? (model.timeout ?? exports.DEFAULT_CUSTOM_REQUEST_TIMEOUT_MS)
+                                : Math.min(model.timeout ?? exports.DEFAULT_CUSTOM_REQUEST_TIMEOUT_MS, Math.max(1, deadline - Date.now()));
                             totalTimer = setTimeout(() => {
+                                const bodyMb = (Buffer.byteLength(serializedPayload, 'utf8') / (1024 * 1024)).toFixed(2);
+                                electron_log_1.default.warn(`[Proxy] Custom model ${model.name} request timed out after ${totalTimeoutMs}ms (bodyMB=${bodyMb})`);
                                 const err = new UpstreamError('Upstream request timeout.', 504);
                                 activeUpstreamRes?.destroy(err);
                                 request?.destroy(err);
                             }, totalTimeoutMs);
                             signal.addEventListener('abort', abort, { once: true });
-                            request.end(JSON.stringify(reqPayload));
+                            request.end(serializedPayload);
                         });
                         const statusCode = upstreamRes.statusCode || 502;
                         if (statusCode < 200 || statusCode >= 300) {

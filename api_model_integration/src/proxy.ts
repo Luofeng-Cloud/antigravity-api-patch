@@ -1292,6 +1292,24 @@ function rewriteCloudCodeThoughtSignatures(reqBody: Buffer): Buffer | undefined 
 }
 
 const MAX_BUFFERED_RESPONSE_BYTES = 16 * 1024 * 1024;
+export const GOOGLE_METADATA_TIMEOUT_MS = 120_000;
+export const DEFAULT_GOOGLE_GENERATION_IDLE_TIMEOUT_MS = 300_000;
+export const LARGE_GOOGLE_REQUEST_WARN_BYTES = 20 * 1024 * 1024;
+
+export function resolveGoogleProxyTimeoutMs(
+  isGeneration: boolean,
+  env: Record<string, string | undefined> | undefined = typeof process !== 'undefined' ? process.env : undefined,
+): number {
+  if (!isGeneration) return GOOGLE_METADATA_TIMEOUT_MS;
+  const raw = env?.ANTIGRAVITY_GOOGLE_GENERATION_IDLE_TIMEOUT_MS?.trim();
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 50) {
+      return Math.floor(parsed);
+    }
+  }
+  return DEFAULT_GOOGLE_GENERATION_IDLE_TIMEOUT_MS;
+}
 
 function decompressBoundedBody(body: Buffer, contentEncoding: string): string {
   // Keep zlib lazy so minimal VM test harnesses without `zlib` can still load proxy.ts.
@@ -1355,7 +1373,19 @@ function forwardToGoogle(
   headers['host'] = parsedUrl.host;
   // Incoming request bodies have already been buffered and decoded by Node.
   // Never replay their chunked wire framing together with a content length.
-  headers['content-length'] = String(reqBody.length);
+  const reqBodyBytes = reqBody.length;
+  headers['content-length'] = String(reqBodyBytes);
+  if (
+    isGeneration &&
+    !retriedSignatureSentinel &&
+    !retriedTransport &&
+    reqBodyBytes >= LARGE_GOOGLE_REQUEST_WARN_BYTES
+  ) {
+    const bodyMb = (reqBodyBytes / (1024 * 1024)).toFixed(1);
+    log.warn(
+      `[Proxy] Large Google generation request body (${bodyMb} MB) for ${redactUrlForLog(req.url)}; inline media in conversation history can delay first-byte response or trigger upstream resets`,
+    );
+  }
 
   const shouldBufferAndModify = isCloudCodeUrl && !isGeneration;
 
@@ -1573,11 +1603,18 @@ function forwardToGoogle(
     }
     failForwarding(502, 'Proxy forwarding failed: ' + err.message);
   });
-  // Gemini 4 high thinking can take over a minute before the first byte arrives;
-  // the 60s idle limit killed those streams mid-flight (socket hang up). Match the
-  // custom request pipeline's 120s default instead.
-  proxyReq.setTimeout(120_000, () => {
-    log.error('[Proxy] Google proxy request timed out after 120s');
+  const proxyTimeoutMs = resolveGoogleProxyTimeoutMs(isGeneration);
+  // Generation streams with large context, inline media, or XHigh thinking can take over
+  // two minutes before the first byte arrives; keep metadata calls at 120s while giving
+  // generation streams a 300s idle window (active SSE chunks reset this socket timeout so
+  // healthy long-thinking turns never time out mid-flight).
+  proxyReq.setTimeout(proxyTimeoutMs, () => {
+    const phase = responseReceived ? 'mid-stream' : 'before-headers';
+    const bodyMb = (reqBodyBytes / (1024 * 1024)).toFixed(2);
+    const timeoutLabel = proxyTimeoutMs % 1000 === 0 ? `${proxyTimeoutMs / 1000}s` : `${proxyTimeoutMs}ms`;
+    log.error(
+      `[Proxy] Google proxy request timed out after ${timeoutLabel} (phase=${phase}, bodyMB=${bodyMb}, url=${redactUrlForLog(req.url)})`,
+    );
     if (nativeResponse) nativeResponse.destroy(new Error('Google API request timed out'));
     else failForwarding(504, 'Google API request timed out');
     proxyReq.destroy();

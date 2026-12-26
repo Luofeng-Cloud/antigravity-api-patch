@@ -28,8 +28,7 @@
     "update:check": "node scripts/update-preflight.mjs check",
     "update:prepare": "node scripts/update-preflight.mjs prepare",
     "patch:check": "node scripts/deploy.mjs --check",
-    "patch:restore": "node scripts/deploy.mjs --restore",
-    "audit:i18n": "node scripts/audit-i18n.mjs"
+    "patch:restore": "node scripts/deploy.mjs --restore"
   },
   "dependencies": {
     "chrome-devtools-mcp": "^1.12.0",

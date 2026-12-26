@@ -191,7 +191,7 @@ function forceRefreshLanguageServerModels(port, csrfToken, protocol) {
 }
 const DEFAULT_RENDERER_ORCHESTRATOR_ROLES = {
     orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
-    executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
+    executors: ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
 };
 function buildRendererRefreshScript(roleIds) {
     const serializedRoles = roleIds ? JSON.stringify(roleIds) : 'null';

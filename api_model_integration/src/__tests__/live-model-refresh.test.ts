@@ -420,6 +420,7 @@ describe('live model hot-refresh (no Antigravity restart)', () => {
           'gemini-4-carbon',
           'claude-opus-5-5',
           'gemini-4-hydrogen-tiered',
+          'gemini-helium-tiered',
         ],
       });
       dom.window.close();

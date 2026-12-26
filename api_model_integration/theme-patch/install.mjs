@@ -60,7 +60,7 @@ function resolveDefaultTargetDir() {
 // ============================================================================
 function buildManifest(baseDir = __dirname) {
   const coreDir = path.join(baseDir, 'core');
-  const files = ['daemon.mjs', 'runtime.js', 'theme.css', 'i18n.json'];
+  const files = ['daemon.mjs', 'runtime.js', 'theme.css'];
   const entries = {};
   for (const name of files) {
     const p = path.join(coreDir, name);
@@ -469,58 +469,77 @@ async function inspectLiveWindow(portFileOrEnv, fallbackPort = 9222) {
     return { reachable: true, port, pages: 0, reason: 'No active workbench page target' };
   }
 
-  const page = pages[0];
-  const state = await new Promise((resolve) => {
-    const ws = new WebSocket(page.webSocketDebuggerUrl);
-    const timer = setTimeout(() => {
-      try {
-        ws.close();
-      } catch {}
-      resolve(null);
-    }, 2000);
-    ws.addEventListener('open', () => {
-      ws.send(
-        JSON.stringify({
-          id: 1,
-          method: 'Runtime.evaluate',
-          params: {
-            expression: `({
-              version: window.__ag_patch_version || null,
-              bodyReady: window.__ag_body_ready === true,
-              hasStyle: !!document.getElementById('ag-theme-base'),
-              hasUserStyle: !!document.getElementById('antigravity-user-custom-style'),
-              preset: document.documentElement.getAttribute('data-ag-preset'),
-              darkPreset: document.documentElement.getAttribute('data-ag-dark-preset'),
-              themeMode: document.documentElement.getAttribute('data-ag-theme-mode'),
-              activeIos: document.documentElement.getAttribute('data-ag-active-ios'),
-              glassOpacity: document.documentElement.style.getPropertyValue('--ag-ios27-glass-alpha') || null,
-              pageType: document.documentElement.getAttribute('data-ag-page-type'),
-              composerFrame: document.documentElement.getAttribute('data-ag-composer-frame'),
-              dictCount: window.__ag_i18n_dict ? Object.keys(window.__ag_i18n_dict).length : 0,
-              protoSafe: window.__ag_i18n_dict ? Object.getPrototypeOf(window.__ag_i18n_dict) === null : false,
-              pillMounted: !!document.getElementById('ag-live-metrics-pill'),
-              pillText: document.getElementById('ag-live-metrics-pill')?.textContent || null
-            })`,
-            returnByValue: true
-          }
-        })
-      );
-    });
-    ws.addEventListener('message', (ev) => {
-      try {
-        const msg = JSON.parse(String(ev.data));
-        if (msg.id === 1) {
-          clearTimeout(timer);
+  let page = null;
+  let state = null;
+  for (const candidate of pages) {
+    const evalState = await new Promise((resolve) => {
+      const ws = new WebSocket(candidate.webSocketDebuggerUrl);
+      const timer = setTimeout(() => {
+        try {
           ws.close();
-          resolve(msg.result?.result?.value || null);
-        }
-      } catch {}
+        } catch {}
+        resolve(null);
+      }, 2000);
+      ws.addEventListener('open', () => {
+        ws.send(
+          JSON.stringify({
+            id: 1,
+            method: 'Runtime.evaluate',
+            params: {
+              expression: `({
+                isAgyHost: Boolean(
+                  location.protocol === 'vscode-file:' ||
+                  document.body?.hasAttribute('data-agy-theme') ||
+                  document.body?.hasAttribute('data-agy-font') ||
+                  document.querySelector('.agy-inset-shell, #antigravity\\\\.agentSidePanelInputBox, .monaco-workbench') ||
+                  window.__agMendelWsPatched
+                ),
+                version: window.__ag_patch_version || null,
+                bodyReady: window.__ag_body_ready === true,
+                hasStyle: !!document.getElementById('ag-theme-base'),
+                hasUserStyle: !!document.getElementById('antigravity-user-custom-style'),
+                preset: document.documentElement.getAttribute('data-ag-preset'),
+                darkPreset: document.documentElement.getAttribute('data-ag-dark-preset'),
+                themeMode: document.documentElement.getAttribute('data-ag-theme-mode'),
+                activeIos: document.documentElement.getAttribute('data-ag-active-ios'),
+                glassOpacity: document.documentElement.style.getPropertyValue('--ag-ios27-glass-alpha') || null,
+                pageType: document.documentElement.getAttribute('data-ag-page-type'),
+                composerFrame: document.documentElement.getAttribute('data-ag-composer-frame'),
+                nativeLang: document.documentElement.getAttribute('lang') || null,
+                pillMounted: !!document.getElementById('ag-live-metrics-pill'),
+                pillText: document.getElementById('ag-live-metrics-pill')?.textContent || null
+              })`,
+              returnByValue: true
+            }
+          })
+        );
+      });
+      ws.addEventListener('message', (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.id === 1) {
+            clearTimeout(timer);
+            ws.close();
+            resolve(msg.result?.result?.value || null);
+          }
+        } catch {}
+      });
+      ws.addEventListener('error', () => {
+        clearTimeout(timer);
+        resolve(null);
+      });
     });
-    ws.addEventListener('error', () => {
-      clearTimeout(timer);
-      resolve(null);
-    });
-  });
+    if (evalState?.isAgyHost) {
+      page = candidate;
+      const { isAgyHost: _ignored, ...rest } = evalState;
+      state = rest;
+      break;
+    }
+  }
+
+  if (!page) {
+    return { reachable: true, port, pages: 0, reason: 'No active Antigravity workbench page target' };
+  }
 
   return {
     reachable: true,
@@ -902,6 +921,8 @@ async function runInstall() {
 
     fs.rmSync(targetCore, { recursive: true, force: true });
     copyDirRecursive(srcCore, targetCore);
+    const obsoleteI18n = path.join(targetCore, 'i18n.json');
+    if (fs.existsSync(obsoleteI18n)) fs.unlinkSync(obsoleteI18n);
 
     // user/ 层永不覆盖已有文件
     fs.mkdirSync(targetUser, { recursive: true });

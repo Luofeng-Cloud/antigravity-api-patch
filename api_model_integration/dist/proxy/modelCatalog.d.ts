@@ -29,7 +29,7 @@ export interface OrchestratorRoleIds {
     executors: string[];
 }
 /**
- * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0–2.41.1
+ * Built-in native Orchestrator/Executor role defaults embedded in Antigravity 2.40.0–2.43.1
  * (`language_server` default Mendel table). Used as the base when upstream
  * `/v1internal:listExperiments` omits an explicit `orchestrator-model-roles` override.
  */
@@ -38,7 +38,7 @@ export declare const DEFAULT_NATIVE_ORCHESTRATOR_ROLES: OrchestratorRoleIds;
  * Additional built-in Antigravity models not included in upstream's default
  * `orchestrator-model-roles` table for each role, appended without reordering
  * existing upstream entries or changing default first choices (`gemini-4-neon` /
- * `gemini-4-hydrogen`).
+ * `gemini-helium`).
  */
 export declare const EXTRA_NATIVE_ORCHESTRATOR_ROLES: OrchestratorRoleIds;
 /** Combine extra built-in native role IDs with opted-in custom role IDs (deduplicated). */

@@ -84,7 +84,6 @@ function bootRuntime(html = '<div id="root"></div>') {
     customCss: '',
     themeVars: {},
     modules: {
-      i18n: false,
       metrics: false,
       composerFocusBorder: false,
       deadlockHealer: false,
@@ -92,7 +91,6 @@ function bootRuntime(html = '<div id="root"></div>') {
       customCss: false,
       customJs: false,
     },
-    i18nDict: {},
   };
   const executable = runtimeSource.replace('__AG_BOOT_PAYLOAD__', JSON.stringify(bootPayload));
   runInContext(executable, dom.getInternalVMContext());
@@ -405,19 +403,21 @@ describe('Model selector standalone Executor row and interactive submenus', () =
     expect(dom.window.document.querySelector('[data-ag-executor-submenu="1"]')).toBeNull();
   });
 
+  it('prioritizes gemini-helium over gemini-4-hydrogen when executorRoles is omitted (2.43.1)', () => {
+    const { ctx } = bootRuntime();
+    const chosen = ctx._executorMenu.resolveDefaultExecutorOption([
+      { label: 'Gemini 4 Hydrogen High', value: 11, modelId: 'gemini-4-hydrogen-high' },
+      { label: 'Gemini Helium High', value: 12, modelId: 'gemini-helium-high' },
+    ]);
+    expect(chosen?.modelId).toBe('gemini-helium-high');
+  });
+
   it('keeps theme.css rules and manifest.json integrity aligned', () => {
     expect(themeCssSource).toContain('.ag-executor-row[data-ag-open="1"]');
     expect(themeCssSource).toContain('.ag-executor-submenu .ag-executor-family-item[data-selected="true"]');
-    expect(themeCssSource).toContain(
-      'html[data-ag-active-ios="27"][data-ag-ios-tinted="true"][data-ag-i18n="zh"] body .ag-lang-seg-btn[data-ag-set-i18n="true"]',
-    );
-    expect(themeCssSource).toContain(
-      'html[data-ag-active-native="true"][data-ag-theme-mode][data-ag-i18n="zh"] body .ag-lang-seg-btn[data-ag-set-i18n="true"]',
-    );
-    expect(themeCssSource).toContain(
-      'html[data-ag-dark-preset="dark-gray"][data-ag-theme-mode="dark"][data-ag-i18n="zh"] body',
-    );
-    expect(themeCssSource).toContain('html[data-ag-active-ios] body .ag-lang-seg,');
+    expect(themeCssSource).not.toContain('.ag-lang-seg');
+    expect(themeCssSource).not.toContain('[data-ag-i18n=');
+    expect(manifestJson.files['i18n.json']).toBeUndefined();
 
     for (const [file, meta] of Object.entries(manifestJson.files)) {
       const buf = readFileSync(resolve('theme-patch/core', file));
@@ -427,9 +427,10 @@ describe('Model selector standalone Executor row and interactive submenus', () =
     }
   });
 
-  it('mounts theme switcher and language toggle when native 2.41.1 zh-CN renders "主题" label', () => {
+  it('mounts theme switcher without legacy lang switch and syncs locale with html[lang]', () => {
     const { dom } = bootRuntime();
     const doc = dom.window.document;
+    doc.documentElement.setAttribute('lang', 'zh-CN');
     const dialog = doc.createElement('div');
     dialog.setAttribute('role', 'dialog');
     const card = doc.createElement('div');
@@ -447,7 +448,15 @@ describe('Model selector standalone Executor row and interactive submenus', () =
     const win = dom.window as unknown as { __ag_mount_settings_fn?: () => void };
     win.__ag_mount_settings_fn?.();
 
-    expect(dialog.querySelector('#ag-settings-preset-row')).not.toBeNull();
-    expect(dialog.querySelector('#ag-settings-lang-switch')).not.toBeNull();
+    const presetRow = dialog.querySelector('#ag-settings-preset-row');
+    expect(presetRow).not.toBeNull();
+    expect(dialog.querySelector('#ag-settings-lang-switch')).toBeNull();
+    expect(presetRow?.getAttribute('data-ag-lang')).toBe('zh');
+    expect(presetRow?.querySelector('[data-ag-lbl="themeTitle"]')?.textContent).toBe('内置主题');
+
+    doc.documentElement.setAttribute('lang', 'en');
+    win.__ag_mount_settings_fn?.();
+    expect(presetRow?.getAttribute('data-ag-lang')).toBe('en');
+    expect(presetRow?.querySelector('[data-ag-lbl="themeTitle"]')?.textContent).toBe('Built-in Theme');
   });
 });
