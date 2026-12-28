@@ -1567,12 +1567,18 @@ export async function runCustomModelRequest(
       if (!failure.mayFallback) break;
     }
     if (!signal.aborted && !res.writableEnded && !res.destroyed) {
+      // Custom-provider 401/403 means that provider rejected its own API key.
+      // Relaying it verbatim makes the Antigravity language server treat the
+      // response as a Google auth failure and invalidate the signed-in account
+      // token (kicking the user back to the login screen). Surface it as a
+      // request error instead; the message still names the upstream 401/403.
+      const clientStatus = failure.status === 401 || failure.status === 403 ? 400 : failure.status;
       if (res.headersSent)
         res.write(
-          `event: error\ndata: ${JSON.stringify({ error: { message: failure.message, code: failure.status } })}\n\n`,
+          `event: error\ndata: ${JSON.stringify({ error: { message: failure.message, code: clientStatus } })}\n\n`,
         );
       else {
-        res.writeHead(failure.status, { 'Content-Type': 'application/json' });
+        res.writeHead(clientStatus, { 'Content-Type': 'application/json' });
         res.write(JSON.stringify({ error: { message: failure.message } }));
       }
       res.end();
