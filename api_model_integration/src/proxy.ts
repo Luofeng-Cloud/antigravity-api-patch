@@ -565,7 +565,7 @@ function forwardCloudCodeCatalog(
     {
       method: req.method,
       headers: fwdHeaders as Record<string, string>,
-      ...(retriedTransport ? { agent: false } : {}),
+      ...(retriedTransport && process.env.NODE_USE_ENV_PROXY !== '1' ? { agent: false } : {}),
     },
     (googleRes) => {
       responseReceived = true;
@@ -1399,7 +1399,7 @@ function forwardToGoogle(
     headers: headers as Record<string, string>,
     // Generation streams often wait tens of seconds during thinking; use a fresh
     // socket so pooled idle connections dropped by TUN/NAT nodes never stall turns.
-    ...(isGeneration || retriedTransport ? { agent: false } : {}),
+    ...((isGeneration || retriedTransport) && process.env.NODE_USE_ENV_PROXY !== '1' ? { agent: false } : {}),
   };
 
   let nativeResponse: http.IncomingMessage | undefined;

@@ -1112,4 +1112,41 @@ describe('buffered Google metadata forwarding', () => {
       [true, 15_000],
     ]);
   });
+
+  it('omits agent: false for native generation when NODE_USE_ENV_PROXY=1 and keeps it when NODE_USE_ENV_PROXY=0', async () => {
+    const upstream = await serve((request, response) => {
+      request.resume();
+      request.on('end', () => {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end('{"candidates":[{"content":{"role":"model","parts":[{"text":"proxy-ok"}]}}]}');
+      });
+    });
+    const proxy = await fixture(upstream);
+    const previous = process.env.NODE_USE_ENV_PROXY;
+    try {
+      process.env.NODE_USE_ENV_PROXY = '1';
+      const envProxyRes = await post(
+        `${proxy.url}/v1internal:streamGenerateContent?alt=sse`,
+        '{"model":"gemini-4-neon-high","request":{"contents":[]}}',
+        false,
+      );
+      expect(envProxyRes.status).toBe(200);
+      expect(proxy.forwarded[0].agent).toBeUndefined();
+
+      process.env.NODE_USE_ENV_PROXY = '0';
+      const disabledRes = await post(
+        `${proxy.url}/v1internal:streamGenerateContent?alt=sse`,
+        '{"model":"gemini-4-neon-high","request":{"contents":[]}}',
+        false,
+      );
+      expect(disabledRes.status).toBe(200);
+      expect(proxy.forwarded[1].agent).toBe(false);
+    } finally {
+      if (previous === undefined) {
+        delete process.env.NODE_USE_ENV_PROXY;
+      } else {
+        process.env.NODE_USE_ENV_PROXY = previous;
+      }
+    }
+  });
 });

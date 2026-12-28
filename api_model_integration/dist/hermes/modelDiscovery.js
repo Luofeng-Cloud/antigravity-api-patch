@@ -246,7 +246,7 @@ function fetchJsonOnce(urlStr, headers, timeoutMs, allowUnauthorized, initialOri
                 'User-Agent': 'Antigravity-Hermes/1.0',
                 ...requestHeaders,
             },
-            agent: false,
+            ...(process.env.NODE_USE_ENV_PROXY === '1' ? {} : { agent: false }),
             timeout: timeoutMs,
             ...(parsed.protocol === 'https:' ? { rejectUnauthorized: !allowUnauthorized } : {}),
         }, (res) => {

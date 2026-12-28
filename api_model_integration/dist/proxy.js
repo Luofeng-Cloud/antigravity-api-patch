@@ -466,7 +466,7 @@ function forwardCloudCodeCatalog(req, res, body, targetUrl, retriedTransport = f
     const googleReq = https.request(parsedUrl, {
         method: req.method,
         headers: fwdHeaders,
-        ...(retriedTransport ? { agent: false } : {}),
+        ...(retriedTransport && process.env.NODE_USE_ENV_PROXY !== '1' ? { agent: false } : {}),
     }, (googleRes) => {
         responseReceived = true;
         const chunks = [];
@@ -1203,7 +1203,7 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin, ret
         headers: headers,
         // Generation streams often wait tens of seconds during thinking; use a fresh
         // socket so pooled idle connections dropped by TUN/NAT nodes never stall turns.
-        ...(isGeneration || retriedTransport ? { agent: false } : {}),
+        ...((isGeneration || retriedTransport) && process.env.NODE_USE_ENV_PROXY !== '1' ? { agent: false } : {}),
     };
     let nativeResponse;
     let responseReceived = false;
