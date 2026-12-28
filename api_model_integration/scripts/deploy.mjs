@@ -34,6 +34,7 @@ export const REQUIRED_BUILD_FILES = [
   'proxy/registry.js',
   'proxy/shared.js',
   'proxy/customRequest.js',
+  'proxy/opencodeSession.js',
   'proxy/reasoningReplay.js',
   'proxy/artifactMetadata.js',
   'proxy/subagentRouting.js',
