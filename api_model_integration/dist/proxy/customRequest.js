@@ -56,6 +56,7 @@ const providerRegistry_1 = require("../hermes/providerRegistry");
 const geminiNativeAdapter_1 = require("../hermes/geminiNativeAdapter");
 const diagnostics_1 = require("../diagnostics");
 const registry = __importStar(require("./registry"));
+const opencodeSession_1 = require("./opencodeSession");
 const circuitBreaker_1 = require("./circuitBreaker");
 const requestOptions_1 = require("./requestOptions");
 const reasoningPolicy_1 = require("../hermes/reasoningPolicy");
@@ -718,6 +719,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             http.validateHeaderName(key);
                             http.validateHeaderValue(key, value);
                             headers[key] = value;
+                        }
+                        const openCodeSessionId = (0, opencodeSession_1.applyOpenCodeSessionHeaders)(headers, originalBody, url);
+                        if (openCodeSessionId && (0, opencodeSession_1.shouldLogOpenCodeSession)(openCodeSessionId)) {
+                            electron_log_1.default.info(`[Proxy] OpenCode session routing for ${model.name}: ${openCodeSessionId}`);
                         }
                     }
                     catch (error) {

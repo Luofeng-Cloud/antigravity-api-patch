@@ -18,6 +18,7 @@ import {
 } from '../hermes/geminiNativeAdapter';
 import { beginDiagnosticRequest } from '../diagnostics';
 import * as registry from './registry';
+import { applyOpenCodeSessionHeaders, shouldLogOpenCodeSession } from './opencodeSession';
 import { CircuitBreaker } from './circuitBreaker';
 import {
   appendModelSystemPrompt,
@@ -770,6 +771,10 @@ export async function runCustomModelRequest(
               http.validateHeaderName(key);
               http.validateHeaderValue(key, value);
               headers[key] = value;
+            }
+            const openCodeSessionId = applyOpenCodeSessionHeaders(headers, originalBody, url);
+            if (openCodeSessionId && shouldLogOpenCodeSession(openCodeSessionId)) {
+              log.info(`[Proxy] OpenCode session routing for ${model.name}: ${openCodeSessionId}`);
             }
           } catch (error) {
             throw new UpstreamError(`Invalid model configuration: ${(error as Error).message}`, 400, false, 0, false);
